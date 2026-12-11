@@ -10,6 +10,7 @@
 //! fragile when chained from iPXE.
 
 use crate::cpio;
+use crate::ipxe;
 use crate::model::{Entry, Kind, Library};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -108,19 +109,19 @@ pub fn render_grub(lib: &Library) -> Result<String> {
                 out.push_str("}\n\n");
             }
             Kind::Windows => {
-                let wimboot = e
-                    .wimboot
-                    .as_ref()
-                    .with_context(|| format!("`{}`: windows entry without wimboot", e.id))?;
+                // GRUB cannot run wimboot (32-bit bzImage); chain a per-entry
+                // iPXE image that has the Windows boot script embedded.
+                let stub = format!("ipxe-{}.efi", e.id);
+                if !lib.root().join("grub").join(&stub).is_file() {
+                    out.push_str(&format!(
+                        "# {}: Windows stub {} not built, skipped\n",
+                        e.id, stub
+                    ));
+                    continue;
+                }
                 out.push_str(&format!("menuentry {} --class windows {{\n", quote(&e.label)));
-                out.push_str(&format!(
-                    "  linux {dev}{prefix}/{}\n",
-                    wimboot.trim_start_matches('/')
-                ));
-                out.push_str(&format!(
-                    "  initrd {dev}{prefix}/win/{}/payload.cpio\n",
-                    e.id
-                ));
+                out.push_str(&format!("  chainloader {dev}{prefix}/grub/{stub}\n"));
+                out.push_str("  boot\n");
                 out.push_str("}\n\n");
             }
             Kind::Local => out.push_str("menuentry \"Boot from local disk\" {\n  exit\n}\n\n"),
@@ -411,6 +412,34 @@ pub fn install(lib: &mut Library) -> Result<InstallReport> {
                 .with_context(|| format!("build CPIO payload for `{id}`"))?;
         }
 
+        // Windows: build one iPXE stub per entry (cached by script hash).
+        let win_scripts: Vec<(String, String)> = lib
+            .entries
+            .iter()
+            .filter(|e| e.kind == Kind::Windows && e.enabled)
+            .map(|e| (e.id.clone(), windows_stub_script(lib, e)))
+            .collect();
+        if !win_scripts.is_empty() {
+            match ipxe::ensure_source() {
+                Ok(src) => {
+                    for (id, script) in &win_scripts {
+                        let dest = grub_dir.join(format!("ipxe-{id}.efi"));
+                        match ipxe::build_stub(&src, script, &dest) {
+                            Ok(true) => println!("built iPXE stub for `{id}` -> {}", dest.display()),
+                            Ok(false) => {}
+                            Err(err) => eprintln!(
+                                "warning: cannot build iPXE stub for `{id}` ({err:#}); \
+                                 it will not appear in the graphical menu"
+                            ),
+                        }
+                    }
+                }
+                Err(err) => eprintln!(
+                    "warning: iPXE sources unavailable ({err:#}); Windows entries stay in the iPXE menu"
+                ),
+            }
+        }
+
         let cfg = grub_dir.join("grub.cfg");
         std::fs::write(&cfg, render_grub(lib)?)?;
 
@@ -441,6 +470,30 @@ pub fn install(lib: &mut Library) -> Result<InstallReport> {
 
     let _ = std::fs::remove_dir_all(&tmp);
     result
+}
+
+/// iPXE script embedded in the per-entry Windows stub.
+fn windows_stub_script(lib: &Library, e: &Entry) -> String {
+    let base = lib.server.http_base.trim_end_matches('/');
+    let mut s = String::new();
+    s.push_str("#!ipxe\n");
+    s.push_str(&format!("set base {base}\n"));
+    if let Some(w) = &e.wimboot {
+        s.push_str(&format!("kernel ${{base}}/{}\n", w.trim_start_matches('/')));
+    }
+    for f in &e.files {
+        s.push_str(&format!(
+            "initrd ${{base}}/{} {}\n",
+            f.src.trim_start_matches('/'),
+            f.dest
+        ));
+    }
+    s.push_str("boot || goto failed\n");
+    s.push_str(":failed\n");
+    s.push_str("echo Windows boot failed, rebooting in 10 seconds...\n");
+    s.push_str("sleep 10\n");
+    s.push_str("reboot\n");
+    s
 }
 
 /// Regenerate only `<root>/grub/grub.cfg` (no EFI rebuild).
