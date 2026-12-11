@@ -1,3 +1,4 @@
+mod cpio;
 mod doctor;
 mod grub;
 mod import;
@@ -14,9 +15,9 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
-    name = "pxe",
+    name = "polaris",
     version,
-    about = "Self-hosted PXE/iPXE boot server: ISO library, generated menu, static files"
+    about = "Polaris - self-hosted network boot server (ISO library, iPXE + GRUB menus)"
 )]
 struct Cli {
     /// Library file describing the server and its entries.
@@ -210,7 +211,7 @@ enum ConfigCmd {
 
 fn main() {
     if let Err(e) = run() {
-        eprintln!("pxe: {e:#}");
+        eprintln!("polaris: {e:#}");
         std::process::exit(1);
     }
 }
@@ -245,7 +246,7 @@ fn run() -> Result<()> {
 fn load(path: &PathBuf) -> Result<Library> {
     Library::load(path).with_context(|| {
         format!(
-            "no library at {} (run `pxe --library {} init`)",
+            "no library at {} (run `polaris --library {} init`)",
             path.display(),
             path.display()
         )

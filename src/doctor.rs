@@ -70,7 +70,7 @@ pub fn run(lib: &Library, library_path: &Path, probe: bool) -> Report {
         r.ok.push(format!("library {}", library_path.display()));
     } else {
         r.fail
-            .push(format!("library {} is missing (run `pxe init`)", library_path.display()));
+            .push(format!("library {} is missing (run `polaris init`)", library_path.display()));
     }
 
     if root.is_dir() {

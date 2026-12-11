@@ -18,7 +18,7 @@ fn default_group() -> String {
 }
 
 fn default_title() -> String {
-    "PXE Boot Menu".to_string()
+    "Polaris  Network  Boot".to_string()
 }
 
 fn default_timeout() -> u64 {

@@ -110,11 +110,13 @@ pub fn serve(root: &Path, bind: &str) -> Result<()> {
         ];
 
         if request.method() == &Method::Head {
+            // Announce the real size (GRUB probes kernels with HEAD) but send
+            // no body; the client closes the connection after the headers.
             let _ = request.respond(Response::new(
                 StatusCode(200),
                 headers,
                 std::io::empty(),
-                Some(0),
+                Some(len as usize),
                 None,
             ));
             continue;

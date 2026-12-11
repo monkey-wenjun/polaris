@@ -1,12 +1,12 @@
 [package]
-name = "awen-pxe"
+name = "polaris"
 version = "0.1.0"
 edition = "2021"
-description = "Self-hosted PXE/iPXE boot server: ISO library, generated boot menu, static file serving"
+description = "Polaris - self-hosted network boot server: ISO library, generated iPXE/GRUB menus"
 license = "MIT"
 
 [[bin]]
-name = "pxe"
+name = "polaris"
 path = "src/main.rs"
 
 [dependencies]
