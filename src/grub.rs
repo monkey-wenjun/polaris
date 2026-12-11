@@ -9,8 +9,6 @@
 //! network round trips small, which matters because GRUB's EFI HTTP client is
 //! fragile when chained from iPXE.
 
-use crate::cpio;
-use crate::ipxe;
 use crate::model::{Entry, Kind, Library};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -28,6 +26,16 @@ search search_label serial terminal sleep reboot halt minicmd ls";
 
 /// Split an HTTP base into the GRUB device prefix and the path prefix.
 fn device_of(base: &str) -> Result<(String, String)> {
+    device_of_impl(base, true)
+}
+
+/// `chainloader` resolves the device server itself and chokes on a `:port`
+/// suffix ("no DNS servers configured"), so it needs the bare host form.
+fn device_of_plain(base: &str) -> Result<(String, String)> {
+    device_of_impl(base, false)
+}
+
+fn device_of_impl(base: &str, with_port: bool) -> Result<(String, String)> {
     let (scheme, rest) = base
         .split_once("://")
         .with_context(|| format!("`{base}` is not a URL"))?;
@@ -38,10 +46,12 @@ fn device_of(base: &str) -> Result<(String, String)> {
         Some((a, p)) => (a, format!("/{p}")),
         None => (rest, String::new()),
     };
-    let device = if authority.ends_with(":80") {
-        format!("(http,{})", authority.trim_end_matches(":80"))
-    } else {
+    // GRUB's HTTP device must carry an explicit port for file opens; omitting
+    // ":80" makes route lookup fail with "no route found".
+    let device = if !with_port || authority.contains(':') {
         format!("(http,{authority})")
+    } else {
+        format!("(http,{authority}:80)")
     };
     Ok((device, path.trim_end_matches('/').to_string()))
 }
@@ -54,6 +64,7 @@ fn bootable(e: &Entry) -> bool {
 
 pub fn render_grub(lib: &Library) -> Result<String> {
     let (dev, prefix) = device_of(lib.server.http_base.trim_end_matches('/'))?;
+    let (dev_plain, _) = device_of_plain(lib.server.http_base.trim_end_matches('/'))?;
     let entries: Vec<&Entry> = lib.enabled().filter(|e| bootable(e)).collect();
     if entries.is_empty() {
         bail!("no GRUB bootable entries (only linux/local/reboot are supported)");
@@ -111,16 +122,16 @@ pub fn render_grub(lib: &Library) -> Result<String> {
             Kind::Windows => {
                 // GRUB cannot run wimboot (32-bit bzImage); chain a per-entry
                 // iPXE image that has the Windows boot script embedded.
-                let stub = format!("ipxe-{}.efi", e.id);
-                if !lib.root().join("grub").join(&stub).is_file() {
+                let stub = format!("grub/stub/{}/ipxe.efi", e.id);
+                if !lib.root().join(&stub).is_file() {
                     out.push_str(&format!(
-                        "# {}: Windows stub {} not built, skipped\n",
+                        "# {}: Windows stub missing ({}), skipped\n",
                         e.id, stub
                     ));
                     continue;
                 }
                 out.push_str(&format!("menuentry {} --class windows {{\n", quote(&e.label)));
-                out.push_str(&format!("  chainloader {dev}{prefix}/grub/{stub}\n"));
+                out.push_str(&format!("  chainloader {dev_plain}{prefix}/{stub}\n"));
                 out.push_str("  boot\n");
                 out.push_str("}\n\n");
             }
@@ -346,10 +357,11 @@ pub fn install(lib: &mut Library) -> Result<InstallReport> {
         std::fs::write(
             &stub,
             format!(
+                // `set root=<dev>/dir` does not carry the directory over to a
+                // relative configfile lookup, so use the absolute path here.
                 "insmod net\ninsmod efinet\ninsmod http\n\
                  net_bootp\n\
-                 set root={dev}{prefix}\n\
-                 configfile /grub/grub.cfg\n\
+                 configfile {dev}{prefix}/grub/grub.cfg\n\
                  echo GRUB config load failed\nsleep 15\n"
             ),
         )?;
@@ -387,55 +399,22 @@ pub fn install(lib: &mut Library) -> Result<InstallReport> {
         }
         run(&mut cmd).context("grub2-mkstandalone (install grub2-efi-x64-modules)")?;
 
-        // Windows needs a CPIO for wimboot; build it before rendering.
-        let root = lib.root();
-        let win_entries: Vec<(String, Vec<(String, PathBuf)>)> = lib
+        // Windows: one directory per entry holding an iPXE binary plus
+        // autoexec.ipxe. GRUB chainloads it, iPXE picks up the script sitting
+        // next to itself, does DHCP and boots wimboot.
+        let win_entries: Vec<Entry> = lib
             .entries
             .iter()
             .filter(|e| e.kind == Kind::Windows && e.enabled)
-            .map(|e| {
-                (
-                    e.id.clone(),
-                    e.files
-                        .iter()
-                        .map(|f| (f.dest.clone(), root.join(f.src.trim_start_matches('/'))))
-                        .collect(),
-                )
-            })
+            .cloned()
             .collect();
-        for (id, files) in win_entries {
-            let refs: Vec<(&str, PathBuf)> = files
-                .iter()
-                .map(|(n, p)| (n.as_str(), p.clone()))
-                .collect();
-            cpio::ensure_windows_payload(&root, &id, &refs)
-                .with_context(|| format!("build CPIO payload for `{id}`"))?;
-        }
-
-        // Windows: build one iPXE stub per entry (cached by script hash).
-        let win_scripts: Vec<(String, String)> = lib
-            .entries
-            .iter()
-            .filter(|e| e.kind == Kind::Windows && e.enabled)
-            .map(|e| (e.id.clone(), windows_stub_script(lib, e)))
-            .collect();
-        if !win_scripts.is_empty() {
-            match ipxe::ensure_source() {
-                Ok(src) => {
-                    for (id, script) in &win_scripts {
-                        let dest = grub_dir.join(format!("ipxe-{id}.efi"));
-                        match ipxe::build_stub(&src, script, &dest) {
-                            Ok(true) => println!("built iPXE stub for `{id}` -> {}", dest.display()),
-                            Ok(false) => {}
-                            Err(err) => eprintln!(
-                                "warning: cannot build iPXE stub for `{id}` ({err:#}); \
-                                 it will not appear in the graphical menu"
-                            ),
-                        }
-                    }
-                }
+        for e in &win_entries {
+            match write_windows_stub(lib, e) {
+                Ok(path) => println!("windows stub `{}` -> {}", e.id, path.display()),
                 Err(err) => eprintln!(
-                    "warning: iPXE sources unavailable ({err:#}); Windows entries stay in the iPXE menu"
+                    "warning: cannot prepare Windows stub for `{}` ({err:#}); \
+                     it will stay in the iPXE menu only",
+                    e.id
                 ),
             }
         }
@@ -472,11 +451,53 @@ pub fn install(lib: &mut Library) -> Result<InstallReport> {
     result
 }
 
-/// iPXE script embedded in the per-entry Windows stub.
+/// Locate the iPXE EFI binary used for the Windows stubs.
+fn ipxe_binary(root: &Path) -> Result<PathBuf> {
+    let candidates = [
+        root.join("grub").join("ipxe.efi"),
+        root.parent().unwrap_or(root).join("tftp/ipxe/snponly.efi"),
+        PathBuf::from("/srv/pxe/tftp/ipxe/snponly.efi"),
+    ];
+    for c in candidates.iter() {
+        if c.is_file() {
+            return Ok(c.clone());
+        }
+    }
+    bail!(
+        "no iPXE EFI binary found (looked for {}); put snponly.efi at one of those paths",
+        candidates
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+}
+
+/// Create `<root>/grub/stub/<id>/` with an iPXE binary and its autoexec script.
+fn write_windows_stub(lib: &Library, e: &Entry) -> Result<PathBuf> {
+    let root = lib.root();
+    let dir = root.join("grub").join("stub").join(&e.id);
+    std::fs::create_dir_all(&dir)?;
+
+    let bin = ipxe_binary(&root)?;
+    let target = dir.join("ipxe.efi");
+    let same = std::fs::metadata(&bin).ok().map(|m| m.len())
+        == std::fs::metadata(&target).ok().map(|m| m.len());
+    if !same {
+        std::fs::copy(&bin, &target)
+            .with_context(|| format!("copy {} -> {}", bin.display(), target.display()))?;
+    }
+
+    std::fs::write(dir.join("autoexec.ipxe"), windows_stub_script(lib, e))?;
+    Ok(target)
+}
+
+/// iPXE script picked up automatically when the stub is chainloaded.
 fn windows_stub_script(lib: &Library, e: &Entry) -> String {
     let base = lib.server.http_base.trim_end_matches('/');
     let mut s = String::new();
     s.push_str("#!ipxe\n");
+    s.push_str("dhcp || goto failed\n");
     s.push_str(&format!("set base {base}\n"));
     if let Some(w) = &e.wimboot {
         s.push_str(&format!("kernel ${{base}}/{}\n", w.trim_start_matches('/')));

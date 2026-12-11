@@ -1,6 +1,4 @@
-mod cpio;
 mod doctor;
-mod ipxe;
 mod grub;
 mod import;
 mod iso;
