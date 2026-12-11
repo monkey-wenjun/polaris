@@ -127,7 +127,10 @@ pub fn run(lib: &Library, library_path: &Path, probe: bool) -> Report {
             }
             Kind::Chain => {
                 if let Some(u) = &e.url {
-                    if u.starts_with("http://") {
+                    let base = lib.server.http_base.trim_end_matches('/');
+                    if u.starts_with(base) {
+                        r.ok.push(format!("{}: chain {u} (local)", e.id));
+                    } else if u.starts_with("http://") {
                         r.warn.push(format!(
                             "{}: chain URL {} is plaintext http",
                             e.id, u
