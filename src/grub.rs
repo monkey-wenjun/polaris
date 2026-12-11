@@ -122,16 +122,11 @@ pub fn render_grub(lib: &Library) -> Result<String> {
             Kind::Windows => {
                 // GRUB cannot run wimboot (32-bit bzImage); chain a per-entry
                 // iPXE image that has the Windows boot script embedded.
-                let stub = format!("grub/stub/{}/ipxe.efi", e.id);
-                if !lib.root().join(&stub).is_file() {
-                    out.push_str(&format!(
-                        "# {}: Windows stub missing ({}), skipped\n",
-                        e.id, stub
-                    ));
-                    continue;
-                }
+                // GRUB's EFI chainloader cannot reliably open a remote image, so
+                // the per-entry iPXE lives in the GRUB image itself (memdisk).
+                let stub = format!("(memdisk)/boot/grub/win/{}/ipxe.efi", e.id);
                 out.push_str(&format!("menuentry {} --class windows {{\n", quote(&e.label)));
-                out.push_str(&format!("  chainloader {dev_plain}{prefix}/{stub}\n"));
+                out.push_str(&format!("  chainloader {stub}\n"));
                 out.push_str("  boot\n");
                 out.push_str("}\n\n");
             }
@@ -399,23 +394,26 @@ pub fn install(lib: &mut Library) -> Result<InstallReport> {
         }
         run(&mut cmd).context("grub2-mkstandalone (install grub2-efi-x64-modules)")?;
 
-        // Windows: one directory per entry holding an iPXE binary plus
-        // autoexec.ipxe. GRUB chainloads it, iPXE picks up the script sitting
-        // next to itself, does DHCP and boots wimboot.
+        // Windows: embed a per-entry iPXE (with its autoexec.ipxe beside it)
+        // in the GRUB image. GRUB chainloads it from (memdisk), so nothing is
+        // fetched by the chainloader itself.
         let win_entries: Vec<Entry> = lib
             .entries
             .iter()
             .filter(|e| e.kind == Kind::Windows && e.enabled)
             .cloned()
             .collect();
-        for e in &win_entries {
-            match write_windows_stub(lib, e) {
-                Ok(path) => println!("windows stub `{}` -> {}", e.id, path.display()),
-                Err(err) => eprintln!(
-                    "warning: cannot prepare Windows stub for `{}` ({err:#}); \
-                     it will stay in the iPXE menu only",
-                    e.id
-                ),
+        if !win_entries.is_empty() {
+            let bin = ipxe_binary(&lib.root())?;
+            for e in &win_entries {
+                let script = tmp.join(format!("autoexec-{}.ipxe", e.id));
+                std::fs::write(&script, windows_stub_script(lib, e))?;
+                cmd.arg(format!("boot/grub/win/{}/ipxe.efi={}", e.id, bin.display()));
+                cmd.arg(format!(
+                    "boot/grub/win/{}/autoexec.ipxe={}",
+                    e.id,
+                    script.display()
+                ));
             }
         }
 

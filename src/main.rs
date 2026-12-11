@@ -1,4 +1,6 @@
+mod bootimg;
 mod doctor;
+mod ipxe;
 mod grub;
 mod import;
 mod iso;
@@ -53,6 +55,11 @@ enum Cmd {
     Grub {
         #[command(subcommand)]
         cmd: GrubCmd,
+    },
+    /// Build the self-contained graphical EFI menu (no GRUB).
+    Boot {
+        #[command(subcommand)]
+        cmd: BootCmd,
     },
     /// Serve the HTTP root (testing / no-nginx setups).
     Serve {
@@ -202,6 +209,12 @@ enum GrubCmd {
 }
 
 #[derive(Subcommand)]
+enum BootCmd {
+    /// Build per-entry iPXE stubs and pack them into polaris-boot.efi.
+    Install,
+}
+
+#[derive(Subcommand)]
 enum ConfigCmd {
     Show,
     Get { key: String },
@@ -225,6 +238,7 @@ fn run() -> Result<()> {
         Cmd::Iso { cmd } => cmd_iso(&path, cmd),
         Cmd::Menu { cmd } => cmd_menu(&path, cmd),
         Cmd::Grub { cmd } => cmd_grub(&path, cmd),
+        Cmd::Boot { cmd } => cmd_boot(&path, cmd),
         Cmd::Serve { bind } => {
             let lib = load(&path)?;
             serve::serve(&lib.root(), &bind)
@@ -472,6 +486,24 @@ fn cmd_iso(path: &PathBuf, cmd: IsoCmd) -> Result<()> {
                 }
                 println!("{p}");
             }
+            Ok(())
+        }
+    }
+}
+
+fn cmd_boot(path: &PathBuf, cmd: BootCmd) -> Result<()> {
+    match cmd {
+        BootCmd::Install => {
+            let mut lib = load(path)?;
+            let report = bootimg::install(&mut lib)?;
+            lib.save(path)?;
+            println!(
+                "wrote {} ({} entries, {} stubs built)",
+                report.efi.display(),
+                report.entries,
+                report.built
+            );
+            render_to_default(&lib, false)?;
             Ok(())
         }
     }

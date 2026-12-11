@@ -1,0 +1,16 @@
+[package]
+name = "polaris-boot"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "polaris-boot"
+path = "src/main.rs"
+
+[dependencies]
+uefi = { version = "0.32", features = ["alloc", "global_allocator", "panic_handler"] }
+
+[profile.release]
+opt-level = 2
+lto = true
+panic = "abort"
