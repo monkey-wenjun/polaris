@@ -16,7 +16,8 @@ const PACK_VERSION: u32 = 1;
 
 /// Entries the graphical menu can hand to iPXE.
 fn bootable(e: &Entry) -> bool {
-    matches!(e.kind, Kind::Linux | Kind::Windows | Kind::Chain)
+    // Exclude the menu entry that points back at this app (recursion).
+    e.id != "graphical" && matches!(e.kind, Kind::Linux | Kind::Windows | Kind::Chain)
 }
 
 fn script_for(lib: &Library, e: &Entry) -> Result<String> {

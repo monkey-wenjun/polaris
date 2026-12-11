@@ -246,71 +246,51 @@ fn wait_key(st: &mut SystemTable<Boot>) -> Option<Key> {
     }
 }
 
-#[entry]
-fn main(image: Handle, mut st: SystemTable<Boot>) -> Status {
-    let Some(pack) = parse_pack(PACK) else {
-        let _ = writeln!(st.stdout(), "polaris-boot: no payload pack embedded");
-        return Status::ABORTED;
-    };
-
-    if pack.entries.is_empty() {
-        let _ = writeln!(st.stdout(), "polaris-boot: payload pack has no entries");
-        boot::stall(3_000_000);
-        return Status::ABORTED;
-    }
-
+fn draw_menu(pack: &Pack, selected: usize, message: Option<&str>) {
     let Ok(handle) = boot::get_handle_for_protocol::<GraphicsOutput>() else {
-        let _ = writeln!(st.stdout(), "polaris-boot: no GOP");
-        return Status::UNSUPPORTED;
+        return;
     };
     let Ok(mut gop) = boot::open_protocol_exclusive::<GraphicsOutput>(handle) else {
-        let _ = writeln!(st.stdout(), "polaris-boot: cannot open GOP");
-        return Status::UNSUPPORTED;
+        return;
     };
-
     let info = gop.current_mode_info();
     let (w, h) = info.resolution();
     let stride = info.stride();
     let pixel_format = info.pixel_format();
-    // Firmware sometimes reports a 24-bit format while the scan-out buffer is
-    // really 32 bits per pixel, so trust the buffer size over the format.
     let mut bpp = match pixel_format {
-        PixelFormat::Rgb => 3,
-        PixelFormat::Bgr => 3,
+        PixelFormat::Rgb | PixelFormat::Bgr => 3,
         PixelFormat::Bitmask => 4,
-        PixelFormat::BltOnly => {
-            let _ = writeln!(st.stdout(), "polaris-boot: Blt-only GOP mode");
-            return Status::UNSUPPORTED;
-        }
+        PixelFormat::BltOnly => return,
     };
     let bgr = !matches!(pixel_format, PixelFormat::Rgb);
-    let _ = writeln!(
-        st.stdout(),
-        "polaris-boot: GOP {}x{} stride={} fmt={}",
-        w,
-        h,
-        stride,
-        match pixel_format {
-            PixelFormat::Rgb => "rgb",
-            PixelFormat::Bgr => "bgr",
-            PixelFormat::Bitmask => "bitmask",
-            PixelFormat::BltOnly => "bltonly",
-        }
-    );
     let mut fb = gop.frame_buffer();
     let len = fb.size();
     let ptr = fb.as_mut_ptr();
     if len >= stride * h * 4 {
         bpp = 4;
     }
-
-    let _ = writeln!(st.stdout(), "polaris-boot: fb len={} bpp={}", len, bpp);
     let mut sc = Screen { buf: ptr, len, stride, w, h, bpp, bgr };
+    draw(&mut sc, pack, selected, message);
+    // `gop` is dropped here, releasing exclusive access before any hand-off.
+}
+
+#[entry]
+fn main(image: Handle, mut st: SystemTable<Boot>) -> Status {
+    let Some(pack) = parse_pack(PACK) else {
+        let _ = writeln!(st.stdout(), "polaris-boot: no payload pack embedded");
+        return Status::ABORTED;
+    };
+    if pack.entries.is_empty() {
+        let _ = writeln!(st.stdout(), "polaris-boot: payload pack has no entries");
+        boot::stall(3_000_000);
+        return Status::ABORTED;
+    }
+
     let mut selected = 0usize;
     let mut message: Option<String> = None;
 
     loop {
-        draw(&mut sc, &pack, selected, message.as_deref());
+        draw_menu(&pack, selected, message.as_deref());
         message = None;
 
         let key = match wait_key(&mut st) {
@@ -334,13 +314,34 @@ fn main(image: Handle, mut st: SystemTable<Boot>) -> Status {
             Key::Printable(ch) => {
                 if ch == uefi::Char16::try_from('\r').unwrap() {
                     let blob = pack.entries[selected].blob;
-                    match boot::load_image(image, LoadImageSource::FromBuffer { buffer: blob, file_path: None }) {
+                    if blob.len() < 64 || &blob[0..2] != b"MZ" {
+                        message = Some(alloc::format!("payload is not a PE image ({} bytes)", blob.len()));
+                        continue;
+                    }
+                    let pages = (blob.len() + 0xfff) / 0x1000;
+                    let staged = boot::allocate_pages(
+                        uefi::boot::AllocateType::AnyPages,
+                        uefi::boot::MemoryType::LOADER_DATA,
+                        pages,
+                    );
+                    let buf: &[u8] = match staged {
+                        Ok(p) => unsafe {
+                            core::ptr::copy_nonoverlapping(blob.as_ptr(), p.as_ptr(), blob.len());
+                            core::slice::from_raw_parts(p.as_ptr(), blob.len())
+                        },
+                        Err(_) => blob,
+                    };
+                    // No GOP is open here, so the child image can take over the display.
+                    match boot::load_image(image, LoadImageSource::FromBuffer { buffer: buf, file_path: None }) {
                         Ok(child) => match boot::start_image(child) {
                             Ok(()) => {}
-                            Err(e) => message = Some(alloc::format!("boot failed: {e}")),
+                            Err(e) => message = Some(alloc::format!("start failed: {e}")),
                         },
                         Err(e) => message = Some(alloc::format!("load failed: {e}")),
                     }
+                    // Keep the child's console output visible for a moment so
+                    // its own diagnostics are readable before we repaint.
+                    boot::stall(8_000_000);
                 }
             }
         }

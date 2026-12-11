@@ -14,3 +14,7 @@ uefi = { version = "0.32", features = ["alloc", "global_allocator", "panic_handl
 opt-level = 2
 lto = true
 panic = "abort"
+
+[[bin]]
+name = "hello"
+path = "src/bin/hello.rs"
