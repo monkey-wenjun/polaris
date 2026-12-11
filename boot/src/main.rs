@@ -16,6 +16,7 @@ use core::fmt::Write as _;
 use uefi::boot::{self, LoadImageSource};
 use uefi::prelude::*;
 
+mod bootx86;
 mod linux;
 mod net;
 use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
@@ -37,12 +38,14 @@ const PANEL: (u8, u8, u8) = (0x16, 0x20, 0x2f);
 
 struct Entry<'a> {
     label: &'a str,
-    blob: &'a [u8],
+    cmdline: &'a str,
+    kernel: &'a str,
+    initrds: Vec<&'a str>,
 }
 
 struct Pack<'a> {
     title: &'a str,
-    base: &'a str,
+    server: [u8; 4],
     entries: Vec<Entry<'a>>,
 }
 
@@ -50,39 +53,55 @@ fn u16le(b: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([b[off], b[off + 1]])
 }
 
-fn u32le(b: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
-}
-
 fn parse_pack(data: &[u8]) -> Option<Pack<'_>> {
     if data.len() < 10 || &data[0..4] != b"POLB" {
         return None;
     }
-    let mut pos = 4 + 4; // magic + version
+    let version = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+    if version != 3 {
+        return None;
+    }
+    let mut pos = 8;
     let tlen = u16le(data, pos) as usize;
     pos += 2;
     let title = core::str::from_utf8(&data[pos..pos + tlen]).ok()?;
     pos += tlen;
-    let blen = u16le(data, pos) as usize;
-    pos += 2;
-    let base = core::str::from_utf8(&data[pos..pos + blen]).ok()?;
-    pos += blen;
+    let server = [data[pos], data[pos + 1], data[pos + 2], data[pos + 3]];
+    pos += 4;
     let count = u16le(data, pos) as usize;
     pos += 2;
 
     let mut entries = Vec::with_capacity(count);
     for _ in 0..count {
+        let kind = data[pos];
+        pos += 1;
+        if kind != 0 {
+            return None; // only native Linux entries in v3
+        }
         let llen = u16le(data, pos) as usize;
         pos += 2;
         let label = core::str::from_utf8(&data[pos..pos + llen]).ok()?;
         pos += llen;
-        let blen = u32le(data, pos) as usize;
-        pos += 4;
-        let blob = &data[pos..pos + blen];
-        pos += blen;
-        entries.push(Entry { label, blob });
+        let clen = u16le(data, pos) as usize;
+        pos += 2;
+        let cmdline = core::str::from_utf8(&data[pos..pos + clen]).ok()?;
+        pos += clen;
+        let klen = u16le(data, pos) as usize;
+        pos += 2;
+        let kernel = core::str::from_utf8(&data[pos..pos + klen]).ok()?;
+        pos += klen;
+        let n = u16le(data, pos) as usize;
+        pos += 2;
+        let mut initrds = Vec::with_capacity(n);
+        for _ in 0..n {
+            let il = u16le(data, pos) as usize;
+            pos += 2;
+            initrds.push(core::str::from_utf8(&data[pos..pos + il]).ok()?);
+            pos += il;
+        }
+        entries.push(Entry { label, cmdline, kernel, initrds });
     }
-    Some(Pack { title, base, entries })
+    Some(Pack { title, server, entries })
 }
 
 struct Screen {
@@ -294,32 +313,9 @@ fn main(image: Handle, mut st: SystemTable<Boot>) -> Status {
         return Status::ABORTED;
     }
 
-    // Networking smoke test: DHCP + TFTP fetch of a known file.
-    if !pack.base.is_empty() {
-        match net::dhcp() {
-            Ok(()) => {
-                let _ = writeln!(st.stdout(), "polaris-boot: dhcp ok");
-                match net::tftp_get([10, 0, 2, 2], "vmlinuz") {
-                    Ok(body) => {
-                        let _ = writeln!(st.stdout(), "polaris-boot: tftp vmlinuz -> {} bytes", body.len());
-                        match linux::parse(&body) {
-                            Ok(h) => {
-                                let _ = writeln!(st.stdout(), "polaris-boot: {}", h.summary(body.len()));
-                            }
-                            Err(e) => {
-                                let _ = writeln!(st.stdout(), "polaris-boot: kernel parse failed: {e}");
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        let _ = writeln!(st.stdout(), "polaris-boot: tftp failed: {e}");
-                    }
-                }
-            }
-            Err(e) => {
-                let _ = writeln!(st.stdout(), "polaris-boot: dhcp failed: {e}");
-            }
-        }
+    // Grab a lease up front so the first Enter is not delayed.
+    if let Err(e) = net::dhcp() {
+        let _ = writeln!(st.stdout(), "polaris-boot: dhcp failed: {e}");
     }
 
     let mut selected = 0usize;
@@ -349,35 +345,32 @@ fn main(image: Handle, mut st: SystemTable<Boot>) -> Status {
             }
             Key::Printable(ch) => {
                 if ch == uefi::Char16::try_from('\r').unwrap() {
-                    let blob = pack.entries[selected].blob;
-                    if blob.len() < 64 || &blob[0..2] != b"MZ" {
-                        message = Some(alloc::format!("payload is not a PE image ({} bytes)", blob.len()));
-                        continue;
+                    let e = &pack.entries[selected];
+                    match net::tftp_get(pack.server, e.kernel) {
+                        Ok(kernel) => {
+                            let mut initrd: Vec<u8> = Vec::new();
+                            let mut err = None;
+                            for path in &e.initrds {
+                                match net::tftp_get(pack.server, path) {
+                                    Ok(d) => initrd.extend_from_slice(&d),
+                                    Err(x) => {
+                                        err = Some(x);
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some(x) = err {
+                                message = Some(x);
+                                continue;
+                            }
+                            match bootx86::boot(&kernel, &initrd, e.cmdline) {
+                                Ok(()) => message = Some("kernel returned unexpectedly".into()),
+                                Err(x) => message = Some(x),
+                            }
+                        }
+                        Err(x) => message = Some(x),
                     }
-                    let pages = (blob.len() + 0xfff) / 0x1000;
-                    let staged = boot::allocate_pages(
-                        uefi::boot::AllocateType::AnyPages,
-                        uefi::boot::MemoryType::LOADER_DATA,
-                        pages,
-                    );
-                    let buf: &[u8] = match staged {
-                        Ok(p) => unsafe {
-                            core::ptr::copy_nonoverlapping(blob.as_ptr(), p.as_ptr(), blob.len());
-                            core::slice::from_raw_parts(p.as_ptr(), blob.len())
-                        },
-                        Err(_) => blob,
-                    };
-                    // No GOP is open here, so the child image can take over the display.
-                    match boot::load_image(image, LoadImageSource::FromBuffer { buffer: buf, file_path: None }) {
-                        Ok(child) => match boot::start_image(child) {
-                            Ok(()) => {}
-                            Err(e) => message = Some(alloc::format!("start failed: {e}")),
-                        },
-                        Err(e) => message = Some(alloc::format!("load failed: {e}")),
-                    }
-                    // Keep the child's console output visible for a moment so
-                    // its own diagnostics are readable before we repaint.
-                    boot::stall(8_000_000);
+
                 }
             }
         }

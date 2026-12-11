@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const PACK_MAGIC: &[u8; 4] = b"POLB";
-const PACK_VERSION: u32 = 2;
+const PACK_VERSION: u32 = 3;
 
 /// Entries the graphical menu can hand to iPXE.
 fn bootable(e: &Entry) -> bool {
@@ -75,26 +75,65 @@ fn script_for(lib: &Library, e: &Entry) -> Result<String> {
     Ok(s)
 }
 
-/// Serialise the app's payload pack.
-pub fn build_pack(title: &str, base: &str, items: &[(String, Vec<u8>)]) -> Vec<u8> {
+/// Serialise the app's payload pack (version 3: native Linux entries).
+pub fn build_pack(
+    title: &str,
+    server: [u8; 4],
+    items: &[(String, String, String, Vec<String>)],
+) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(PACK_MAGIC);
     out.extend_from_slice(&PACK_VERSION.to_le_bytes());
     let t = title.as_bytes();
     out.extend_from_slice(&(t.len() as u16).to_le_bytes());
     out.extend_from_slice(t);
-    let b = base.as_bytes();
-    out.extend_from_slice(&(b.len() as u16).to_le_bytes());
-    out.extend_from_slice(b);
+    out.extend_from_slice(&server);
     out.extend_from_slice(&(items.len() as u16).to_le_bytes());
-    for (label, blob) in items {
+    for (label, cmdline, kernel, initrds) in items {
+        out.push(0); // kind: linux
         let l = label.as_bytes();
         out.extend_from_slice(&(l.len() as u16).to_le_bytes());
         out.extend_from_slice(l);
-        out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
-        out.extend_from_slice(blob);
+        let c = cmdline.as_bytes();
+        out.extend_from_slice(&(c.len() as u16).to_le_bytes());
+        out.extend_from_slice(c);
+        let k = kernel.as_bytes();
+        out.extend_from_slice(&(k.len() as u16).to_le_bytes());
+        out.extend_from_slice(k);
+        out.extend_from_slice(&(initrds.len() as u16).to_le_bytes());
+        for i in initrds {
+            let b = i.as_bytes();
+            out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+            out.extend_from_slice(b);
+        }
     }
     out
+}
+
+fn server_ip(base: &str) -> Result<[u8; 4]> {
+    let host = base
+        .split_once("://")
+        .map(|(_, r)| r)
+        .unwrap_or(base)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    let mut ip = [0u8; 4];
+    let mut n = 0;
+    for part in host.split('.') {
+        if n >= 4 {
+            break;
+        }
+        ip[n] = part.parse().with_context(|| format!("`{host}` is not an IPv4 address"))?;
+        n += 1;
+    }
+    if n != 4 {
+        bail!("`{host}` is not an IPv4 address (the loader needs a literal server IP)");
+    }
+    Ok(ip)
 }
 
 fn boot_src_dir() -> PathBuf {
@@ -130,52 +169,31 @@ pub struct Report {
     pub built: usize,
 }
 
-/// Build every stub, pack them into the UEFI app, deploy it under <root>/boot.
+/// Pack the Linux entries into the UEFI app and deploy it under <root>/boot.
 pub fn install(lib: &mut Library) -> Result<Report> {
-    let src = ipxe::ensure_source()?;
     let root = lib.root();
     let out_dir = root.join("boot");
     std::fs::create_dir_all(&out_dir)?;
 
-    let mut items: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut built = 0;
-    for e in lib.entries.iter().filter(|e| e.enabled && bootable(e)) {
-        let script = script_for(lib, e)?;
-        let stub = out_dir.join("stubs").join(format!("{}.efi", e.id));
-        if ipxe::build_stub(&src, &script, &stub)? {
-            built += 1;
-            eprintln!("built iPXE stub for `{}`", e.id);
-        }
-        let blob = std::fs::read(&stub)
-            .with_context(|| format!("read {}", stub.display()))?;
-        items.push((e.label.clone(), blob));
+    let mut items: Vec<(String, String, String, Vec<String>)> = Vec::new();
+    for e in lib.entries.iter().filter(|e| e.enabled && e.kind == Kind::Linux) {
+        let kernel = e
+            .kernel
+            .clone()
+            .with_context(|| format!("`{}`: linux entry without kernel", e.id))?;
+        items.push((
+            e.label.clone(),
+            e.cmdline.clone(),
+            kernel,
+            e.initrd.clone(),
+        ));
     }
     if items.is_empty() {
-        bail!("no bootable entries (linux/windows/chain) to put in the menu");
+        bail!("no linux entries to put in the graphical menu");
     }
 
-    // The firmware TFTP server only serves files under its own root. Hard-link
-    // the kernels into that tree so no dnsmasq change is needed (same inode,
-    // zero extra space).
-    let tftp_root = root.parent().map(|p| p.join("tftp"));
-    if let Some(tftp) = &tftp_root {
-        for e in lib.entries.iter().filter(|e| e.enabled && e.kind == Kind::Linux) {
-            for rel in e.kernel.iter().chain(e.initrd.iter()) {
-                let src = root.join(rel.trim_start_matches('/'));
-                let dst = tftp.join(rel.trim_start_matches('/'));
-                if let Some(parent) = dst.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                if src.is_file() && !dst.exists() {
-                    if std::fs::hard_link(&src, &dst).is_err() {
-                        let _ = std::fs::copy(&src, &dst);
-                    }
-                }
-            }
-        }
-    }
-
-    let pack = build_pack(&lib.server.title, lib.server.http_base.trim_end_matches('/'), &items);
+    let server = server_ip(&lib.server.http_base)?;
+    let pack = build_pack(&lib.server.title, server, &items);
     let boot_src = boot_src_dir();
     if !boot_src.join("Cargo.toml").is_file() {
         bail!(
@@ -187,7 +205,14 @@ pub fn install(lib: &mut Library) -> Result<Report> {
 
     run(Command::new("cargo")
         .current_dir(&boot_src)
-        .args(["build", "--release", "--target", "x86_64-unknown-uefi"]))?;
+        .args([
+            "build",
+            "--release",
+            "--target",
+            "x86_64-unknown-uefi",
+            "--bin",
+            "polaris-boot",
+        ]))?;
 
     let built_efi = boot_src.join("target/x86_64-unknown-uefi/release/polaris-boot.efi");
     let dest = out_dir.join("polaris-boot.efi");
@@ -220,7 +245,7 @@ pub fn install(lib: &mut Library) -> Result<Report> {
         lib.group_order.insert(0, "Menu".into());
     }
 
-    Ok(Report { efi: dest, entries: items.len(), built })
+    Ok(Report { efi: dest, entries: items.len(), built: 0 })
 }
 
 /// Path helper for callers that want the built app without rebuilding.
