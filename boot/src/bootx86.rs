@@ -28,33 +28,14 @@ global_asm!(
     "cli",
     "mov rsp, rdx",
     "jmp rcx",
-    ".global polaris_probe",
-    "polaris_probe:",
-    "cli",
-    "mov dx, 0x3f8",
-    "mov al, 0x41",
-    "out dx, al",
-    "mov rax, cr3",
-    "mov cr3, rax",
-    "mov al, 0x43",
-    "out dx, al",
-    "mov cr3, rdi",
-    "mov al, 0x42",
-    "out dx, al",
-    "mov al, 0x0a",
-    "out dx, al",
-    "1: hlt",
-    "jmp 1b",
 );
 
-extern "C" {
+// The UEFI target uses the Windows x64 ABI by default; sysv64 gives us the
+// rdi/rsi/rdx/rcx order that the asm stub (and the kernel entry) expects.
+extern "sysv64" {
     fn polaris_jump64(pml4: u64, boot_params: u64, stack: u64, entry: u64) -> !;
-    fn polaris_probe(pml4: u64) -> !;
 }
 
-unsafe fn serial(ch: u8) {
-    core::arch::asm!("out dx, al", in("dx") 0x3f8u16, in("al") ch, options(nomem, nostack, preserves_flags));
-}
 
 unsafe fn w8(p: *mut u8, off: usize, v: u8) {
     p.add(off).write_volatile(v);
@@ -207,18 +188,18 @@ pub fn boot(image: &[u8], initrd: &[u8], cmdline: &str) -> Result<(), String> {
     }
     let cr3 = if la57 { pml5 } else { pml4 };
     let _ = uefi::println!(
-        "bootx86: la57={} cr3={:#x} entry={:#x} bp={:#x} initrd={:#x} len={:#x}",
-        la57,
-        cr3,
+        "polaris-boot: booting kernel at {:#x} (initrd {:#x}, {} bytes)",
         load + 0x200,
-        bp as u64,
         initrd_addr,
         initrd.len()
     );
 
+    let stack_top = unsafe {
+        let s = &raw const STACK as *const u8 as u64;
+        (s + 64 * 1024 - 16) & !0xf
+    };
     // Everything is in place; leave boot services and build the final e820 map.
     let map = unsafe { boot::exit_boot_services(MemoryType::LOADER_DATA) };
-    unsafe { serial(b'X') };
 
     let mut e820 = E820 {
         entries: [(0, 0, 0); E820_MAX],
@@ -243,19 +224,9 @@ pub fn boot(image: &[u8], initrd: &[u8], cmdline: &str) -> Result<(), String> {
         }
     }
 
-    if core::option_env!("POLARIS_PROBE") == Some("1") {
-        unsafe { polaris_probe(cr3) }
-    }
 
-    let stack_top = unsafe {
-        let s = &raw const STACK as *const u8 as u64;
-        (s + 64 * 1024 - 16) & !0xf
-    };
     let entry = load + 0x200;
 
-    if core::option_env!("POLARIS_PROBE") == Some("1") {
-        unsafe { polaris_probe(cr3) }
-    }
     unsafe {
         polaris_jump64(cr3, bp as u64, stack_top, entry);
     }

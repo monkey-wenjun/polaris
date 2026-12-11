@@ -60,24 +60,31 @@ polaris entry add --id win11 --label "Windows 11 25H2" --group Windows \
     --file win/win11/boot.wim:boot.wim
 ```
 
-## How the two menus relate
+## How the pieces relate
 
 ```
 PXE firmware --TFTP--> snponly.efi (iPXE)
                           |
                           +--> menu.ipxe        text menu, every entry
                           |
-                          +--> grub/grubx64.efi themed menu
+                          +--> boot/polaris-boot.efi   our own UEFI menu
                                    |
-                                   +--> linux (http,host:80)/pxe/netboot/...
-                                   +--> chainloader per-entry iPXE stub (Windows)
+                                   +--> DHCP + TFTP kernel/initrd
+                                   +--> build boot_params + e820
+                                   +--> ExitBootServices
+                                   +--> jump to the kernel's 64-bit entry
 ```
 
-The iPXE menu is the complete one: Linux, Windows (wimboot), netboot.xyz,
-local disk, shell. The GRUB menu is the pretty one; it boots Linux directly and
-is designed to hand Windows to a per-entry iPXE stub, because GRUB's EFI loader
-cannot run wimboot (32-bit bzImage) and its `chainloader` has trouble with
-remote EFI images.
+`polaris-boot` is a small UEFI application written in Rust that draws the menu
+itself on the GOP framebuffer and boots Linux images directly: it downloads
+`vmlinuz`/`initrd` over the firmware's PXE Base Code TFTP client, builds a
+`boot_params` zero page plus an e820 map from the UEFI memory map, leaves boot
+services and jumps to the kernel's 64-bit entry point.
+
+The iPXE text menu stays as the complete menu (Windows via wimboot,
+netboot.xyz, local disk, shell). The graphical menu covers Linux only: wimboot
+is a 32-bit bzImage, and an image loaded from a memory buffer has no device
+handle, which iPXE's EFI startup refuses.
 
 ## Notes and known limits
 
