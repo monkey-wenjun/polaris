@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const PACK_MAGIC: &[u8; 4] = b"POLB";
-const PACK_VERSION: u32 = 1;
+const PACK_VERSION: u32 = 2;
 
 /// Entries the graphical menu can hand to iPXE.
 fn bootable(e: &Entry) -> bool {
@@ -76,13 +76,16 @@ fn script_for(lib: &Library, e: &Entry) -> Result<String> {
 }
 
 /// Serialise the app's payload pack.
-pub fn build_pack(title: &str, items: &[(String, Vec<u8>)]) -> Vec<u8> {
+pub fn build_pack(title: &str, base: &str, items: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(PACK_MAGIC);
     out.extend_from_slice(&PACK_VERSION.to_le_bytes());
     let t = title.as_bytes();
     out.extend_from_slice(&(t.len() as u16).to_le_bytes());
     out.extend_from_slice(t);
+    let b = base.as_bytes();
+    out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+    out.extend_from_slice(b);
     out.extend_from_slice(&(items.len() as u16).to_le_bytes());
     for (label, blob) in items {
         let l = label.as_bytes();
@@ -151,7 +154,28 @@ pub fn install(lib: &mut Library) -> Result<Report> {
         bail!("no bootable entries (linux/windows/chain) to put in the menu");
     }
 
-    let pack = build_pack(&lib.server.title, &items);
+    // The firmware TFTP server only serves files under its own root. Hard-link
+    // the kernels into that tree so no dnsmasq change is needed (same inode,
+    // zero extra space).
+    let tftp_root = root.parent().map(|p| p.join("tftp"));
+    if let Some(tftp) = &tftp_root {
+        for e in lib.entries.iter().filter(|e| e.enabled && e.kind == Kind::Linux) {
+            for rel in e.kernel.iter().chain(e.initrd.iter()) {
+                let src = root.join(rel.trim_start_matches('/'));
+                let dst = tftp.join(rel.trim_start_matches('/'));
+                if let Some(parent) = dst.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if src.is_file() && !dst.exists() {
+                    if std::fs::hard_link(&src, &dst).is_err() {
+                        let _ = std::fs::copy(&src, &dst);
+                    }
+                }
+            }
+        }
+    }
+
+    let pack = build_pack(&lib.server.title, lib.server.http_base.trim_end_matches('/'), &items);
     let boot_src = boot_src_dir();
     if !boot_src.join("Cargo.toml").is_file() {
         bail!(

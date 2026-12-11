@@ -8,6 +8,7 @@ name = "polaris-boot"
 path = "src/main.rs"
 
 [dependencies]
+uefi-raw = "0.8"
 uefi = { version = "0.32", features = ["alloc", "global_allocator", "panic_handler"] }
 
 [profile.release]

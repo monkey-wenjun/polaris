@@ -15,6 +15,9 @@ use alloc::vec::Vec;
 use core::fmt::Write as _;
 use uefi::boot::{self, LoadImageSource};
 use uefi::prelude::*;
+
+mod linux;
+mod net;
 use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
 use uefi::proto::console::text::Key;
 
@@ -39,6 +42,7 @@ struct Entry<'a> {
 
 struct Pack<'a> {
     title: &'a str,
+    base: &'a str,
     entries: Vec<Entry<'a>>,
 }
 
@@ -59,6 +63,10 @@ fn parse_pack(data: &[u8]) -> Option<Pack<'_>> {
     pos += 2;
     let title = core::str::from_utf8(&data[pos..pos + tlen]).ok()?;
     pos += tlen;
+    let blen = u16le(data, pos) as usize;
+    pos += 2;
+    let base = core::str::from_utf8(&data[pos..pos + blen]).ok()?;
+    pos += blen;
     let count = u16le(data, pos) as usize;
     pos += 2;
 
@@ -74,7 +82,7 @@ fn parse_pack(data: &[u8]) -> Option<Pack<'_>> {
         pos += blen;
         entries.push(Entry { label, blob });
     }
-    Some(Pack { title, entries })
+    Some(Pack { title, base, entries })
 }
 
 struct Screen {
@@ -284,6 +292,34 @@ fn main(image: Handle, mut st: SystemTable<Boot>) -> Status {
         let _ = writeln!(st.stdout(), "polaris-boot: payload pack has no entries");
         boot::stall(3_000_000);
         return Status::ABORTED;
+    }
+
+    // Networking smoke test: DHCP + TFTP fetch of a known file.
+    if !pack.base.is_empty() {
+        match net::dhcp() {
+            Ok(()) => {
+                let _ = writeln!(st.stdout(), "polaris-boot: dhcp ok");
+                match net::tftp_get([10, 0, 2, 2], "vmlinuz") {
+                    Ok(body) => {
+                        let _ = writeln!(st.stdout(), "polaris-boot: tftp vmlinuz -> {} bytes", body.len());
+                        match linux::parse(&body) {
+                            Ok(h) => {
+                                let _ = writeln!(st.stdout(), "polaris-boot: {}", h.summary(body.len()));
+                            }
+                            Err(e) => {
+                                let _ = writeln!(st.stdout(), "polaris-boot: kernel parse failed: {e}");
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let _ = writeln!(st.stdout(), "polaris-boot: tftp failed: {e}");
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = writeln!(st.stdout(), "polaris-boot: dhcp failed: {e}");
+            }
+        }
     }
 
     let mut selected = 0usize;
