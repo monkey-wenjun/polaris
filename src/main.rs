@@ -1,0 +1,558 @@
+mod doctor;
+mod import;
+mod iso;
+mod menu;
+mod model;
+mod recipes;
+mod serve;
+
+use anyhow::{bail, Context, Result};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use model::{slugify, Entry, Kind, Library, WinFile, DEFAULT_LIBRARY};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "pxe",
+    version,
+    about = "Self-hosted PXE/iPXE boot server: ISO library, generated menu, static files"
+)]
+struct Cli {
+    /// Library file describing the server and its entries.
+    #[arg(long, global = true, env = "PXE_LIBRARY", default_value = DEFAULT_LIBRARY)]
+    library: PathBuf,
+
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create a starter library file.
+    Init {
+        #[arg(long)]
+        force: bool,
+    },
+    /// Manage boot entries.
+    Entry {
+        #[command(subcommand)]
+        cmd: EntryCmd,
+    },
+    /// Import installers from ISO images.
+    Iso {
+        #[command(subcommand)]
+        cmd: IsoCmd,
+    },
+    /// Generate the iPXE boot menu.
+    Menu {
+        #[command(subcommand)]
+        cmd: MenuCmd,
+    },
+    /// Serve the HTTP root (testing / no-nginx setups).
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        bind: String,
+    },
+    /// Check the library, files and generated menu.
+    Doctor {
+        /// Also try to connect to the HTTP base.
+        #[arg(long)]
+        probe: bool,
+    },
+    /// Read or change server-wide settings.
+    Config {
+        #[command(subcommand)]
+        cmd: ConfigCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum EntryCmd {
+    /// List entries.
+    List,
+    /// Show one entry.
+    Show { id: String },
+    /// Add or replace a hand-written entry.
+    Add(Box<AddEntry>),
+    /// Remove an entry.
+    Rm { id: String },
+    /// Enable an entry.
+    Enable { id: String },
+    /// Disable an entry (kept in the file, hidden from the menu).
+    Disable { id: String },
+}
+
+#[derive(Args)]
+struct AddEntry {
+    #[arg(long)]
+    id: Option<String>,
+    #[arg(long)]
+    label: String,
+    #[arg(long, default_value = "Other")]
+    group: String,
+    #[arg(long, value_enum, default_value = "linux")]
+    kind: KindArg,
+    #[arg(long)]
+    kernel: Option<String>,
+    #[arg(long = "initrd")]
+    initrd: Vec<String>,
+    #[arg(long, default_value = "")]
+    cmdline: String,
+    #[arg(long)]
+    wimboot: Option<String>,
+    #[arg(long = "file", value_name = "SRC:DEST")]
+    files: Vec<String>,
+    #[arg(long)]
+    url: Option<String>,
+    #[arg(long)]
+    script: Option<String>,
+    #[arg(long = "script-file")]
+    script_file: Option<PathBuf>,
+    #[arg(long)]
+    iso: Option<String>,
+    #[arg(long)]
+    disabled: bool,
+    #[arg(long)]
+    no_render: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum KindArg {
+    Linux,
+    Windows,
+    Chain,
+    Local,
+    Reboot,
+    Shell,
+    Raw,
+}
+
+impl From<KindArg> for Kind {
+    fn from(k: KindArg) -> Kind {
+        match k {
+            KindArg::Linux => Kind::Linux,
+            KindArg::Windows => Kind::Windows,
+            KindArg::Chain => Kind::Chain,
+            KindArg::Local => Kind::Local,
+            KindArg::Reboot => Kind::Reboot,
+            KindArg::Shell => Kind::Shell,
+            KindArg::Raw => Kind::Raw,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum IsoCmd {
+    /// Inspect an ISO, extract kernel+initrd, add a boot entry.
+    Add {
+        path: PathBuf,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        group: Option<String>,
+        #[arg(long)]
+        cmdline: Option<String>,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        no_render: bool,
+    },
+    /// List ISO files under <root>/iso.
+    List,
+    /// List the files inside an ISO (debugging aid).
+    Ls {
+        path: PathBuf,
+        /// Only show paths containing this substring (case-insensitive).
+        #[arg(long)]
+        filter: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum MenuCmd {
+    /// Write the menu (default: <root>/menu.ipxe).
+    Render {
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Print to stdout instead of writing.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Print the generated menu.
+    Show,
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    Show,
+    Get { key: String },
+    Set { key: String, value: String },
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("pxe: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let cli = Cli::parse();
+    let path = cli.library.clone();
+
+    match cli.cmd {
+        Cmd::Init { force } => cmd_init(&path, force),
+        Cmd::Entry { cmd } => cmd_entry(&path, cmd),
+        Cmd::Iso { cmd } => cmd_iso(&path, cmd),
+        Cmd::Menu { cmd } => cmd_menu(&path, cmd),
+        Cmd::Serve { bind } => {
+            let lib = load(&path)?;
+            serve::serve(&lib.root(), &bind)
+        }
+        Cmd::Doctor { probe } => {
+            let lib = load(&path)?;
+            let report = doctor::run(&lib, &path, probe);
+            report.print();
+            if !report.healthy() {
+                std::process::exit(2);
+            }
+            Ok(())
+        }
+        Cmd::Config { cmd } => cmd_config(&path, cmd),
+    }
+}
+
+fn load(path: &PathBuf) -> Result<Library> {
+    Library::load(path).with_context(|| {
+        format!(
+            "no library at {} (run `pxe --library {} init`)",
+            path.display(),
+            path.display()
+        )
+    })
+}
+
+fn cmd_init(path: &PathBuf, force: bool) -> Result<()> {
+    if path.exists() && !force {
+        bail!("{} already exists (use --force to overwrite)", path.display());
+    }
+    let mut lib = Library::default();
+    lib.group_order = vec![
+        "Linux".into(),
+        "Windows".into(),
+        "Network".into(),
+        "Utilities".into(),
+    ];
+    lib.entries = vec![
+        Entry {
+            id: "netboot".into(),
+            label: "netboot.xyz  (100+ distros & rescue tools, needs Internet)".into(),
+            group: "Network".into(),
+            kind: Kind::Chain,
+            enabled: true,
+            kernel: None,
+            initrd: Vec::new(),
+            cmdline: String::new(),
+            wimboot: None,
+            files: Vec::new(),
+            url: Some("https://boot.netboot.xyz".into()),
+            script: None,
+            source: Some("manual".into()),
+            iso: None,
+        },
+        utils_entry("local", "Boot from local disk", Kind::Local),
+        utils_entry("shell", "iPXE command line", Kind::Shell),
+        utils_entry("reboot", "Reboot", Kind::Reboot),
+    ];
+    lib.save(path)?;
+    println!("created {} ({} entries)", path.display(), lib.entries.len());
+    if let Err(e) = render_to_default(&lib, false) {
+        eprintln!("note: menu not rendered yet ({e:#})");
+        eprintln!("      set the HTTP root first: pxe config set root /srv/pxe/http");
+    }
+    Ok(())
+}
+
+fn utils_entry(id: &str, label: &str, kind: Kind) -> Entry {
+    Entry {
+        id: id.into(),
+        label: label.into(),
+        group: "Utilities".into(),
+        kind,
+        enabled: true,
+        kernel: None,
+        initrd: Vec::new(),
+        cmdline: String::new(),
+        wimboot: None,
+        files: Vec::new(),
+        url: None,
+        script: None,
+        source: Some("manual".into()),
+        iso: None,
+    }
+}
+
+fn cmd_entry(path: &PathBuf, cmd: EntryCmd) -> Result<()> {
+    let mut lib = load(path)?;
+    match cmd {
+        EntryCmd::List => {
+            println!(
+                "{:<3} {:<18} {:<10} {:<10} {}",
+                "on", "id", "kind", "group", "label"
+            );
+            for e in &lib.entries {
+                println!(
+                    "{:<3} {:<18} {:<10} {:<10} {}",
+                    if e.enabled { "yes" } else { "no" },
+                    e.id,
+                    e.kind.as_str(),
+                    e.group,
+                    e.label
+                );
+            }
+            println!("\n{} entries, default `{}`", lib.entries.len(), lib.server.default);
+            Ok(())
+        }
+        EntryCmd::Show { id } => {
+            let e = lib
+                .entry(&id)
+                .with_context(|| format!("no entry `{id}`"))?;
+            println!("{}", toml::to_string_pretty(e)?);
+            Ok(())
+        }
+        EntryCmd::Add(add) => {
+            let add = *add;
+            let kind: Kind = add.kind.into();
+            let id = match add.id {
+                Some(id) => id,
+                None => slugify(&add.label)?,
+            };
+            let script = match (add.script, add.script_file) {
+                (Some(s), _) => Some(s),
+                (None, Some(p)) => Some(
+                    std::fs::read_to_string(&p)
+                        .with_context(|| format!("read {}", p.display()))?,
+                ),
+                (None, None) => None,
+            };
+            let mut files = Vec::new();
+            for spec in &add.files {
+                let (src, dest) = spec
+                    .split_once(':')
+                    .with_context(|| format!("--file expects SRC:DEST, got `{spec}`"))?;
+                files.push(WinFile {
+                    src: src.to_string(),
+                    dest: dest.to_string(),
+                });
+            }
+            let entry = Entry {
+                id: id.clone(),
+                label: add.label,
+                group: add.group,
+                kind,
+                enabled: !add.disabled,
+                kernel: add.kernel,
+                initrd: add.initrd,
+                cmdline: add.cmdline,
+                wimboot: add.wimboot,
+                files,
+                url: add.url,
+                script,
+                source: Some("manual".into()),
+                iso: add.iso,
+            };
+            lib.entries.retain(|e| e.id != id);
+            lib.entries.push(entry);
+            lib.save(path)?;
+            println!("saved entry `{id}`");
+            render_to_default(&lib, add.no_render)
+        }
+        EntryCmd::Rm { id } => {
+            let before = lib.entries.len();
+            lib.entries.retain(|e| e.id != id);
+            if lib.entries.len() == before {
+                bail!("no entry `{id}`");
+            }
+            lib.save(path)?;
+            println!("removed `{id}`");
+            render_to_default(&lib, false)
+        }
+        EntryCmd::Enable { id } => set_enabled(path, id, true),
+        EntryCmd::Disable { id } => set_enabled(path, id, false),
+    }
+}
+
+fn set_enabled(path: &PathBuf, id: String, enabled: bool) -> Result<()> {
+    let mut lib = load(path)?;
+    {
+        let e = lib
+            .entry_mut(&id)
+            .with_context(|| format!("no entry `{id}`"))?;
+        e.enabled = enabled;
+    }
+    lib.save(path)?;
+    println!("entry `{id}` is now {}", if enabled { "enabled" } else { "disabled" });
+    render_to_default(&lib, false)
+}
+
+fn cmd_iso(path: &PathBuf, cmd: IsoCmd) -> Result<()> {
+    let mut lib = load(path)?;
+    match cmd {
+        IsoCmd::Add {
+            path: iso_path,
+            id,
+            label,
+            group,
+            cmdline,
+            force,
+            no_render,
+        } => {
+            let report = import::add_iso(
+                &mut lib,
+                &iso_path,
+                import::AddOptions {
+                    id,
+                    label,
+                    group,
+                    cmdline,
+                    force,
+                },
+            )?;
+            lib.save(path)?;
+            println!("entry `{}` added", report.entry.id);
+            println!("  distro   {}", report.distro);
+            println!("  kernel   netboot/{}/{}", report.entry.id, report.kernel);
+            for i in &report.initrd {
+                println!("  initrd   netboot/{}/{}", report.entry.id, i);
+            }
+            println!("  iso      {}", report.iso_rel);
+            if let Some((tree, count)) = &report.extracted_tree {
+                println!("  tree     /{tree} -> archiso/{}/ ({count} files)", report.entry.id);
+            }
+            if !report.entry.cmdline.is_empty() {
+                println!("  cmdline  {}", report.entry.cmdline);
+            }
+            render_to_default(&lib, no_render)
+        }
+        IsoCmd::List => {
+            for p in import::isos_in_root(&lib)? {
+                println!("{}", p.display());
+            }
+            Ok(())
+        }
+        IsoCmd::Ls { path: iso_path, filter } => {
+            let iso = iso::Iso::open(&iso_path)?;
+            let mut paths: Vec<&String> = iso.paths().map(|(k, _)| k).collect();
+            paths.sort();
+            for p in paths {
+                if let Some(f) = &filter {
+                    if !p.to_ascii_lowercase().contains(&f.to_ascii_lowercase()) {
+                        continue;
+                    }
+                }
+                println!("{p}");
+            }
+            Ok(())
+        }
+    }
+}
+
+fn cmd_menu(path: &PathBuf, cmd: MenuCmd) -> Result<()> {
+    let lib = load(path)?;
+    match cmd {
+        MenuCmd::Render { out, check } => {
+            let text = menu::render(&lib)?;
+            for w in menu::check_reserved(&lib)
+                .into_iter()
+                .chain(menu::non_ascii(&lib))
+            {
+                eprintln!("warning: {w}");
+            }
+            if check {
+                print!("{text}");
+                return Ok(());
+            }
+            let dest = out.unwrap_or_else(|| lib.root().join("menu.ipxe"));
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&dest, &text)
+                .with_context(|| format!("write {}", dest.display()))?;
+            println!("wrote {} ({} bytes)", dest.display(), text.len());
+            Ok(())
+        }
+        MenuCmd::Show => {
+            print!("{}", menu::render(&lib)?);
+            Ok(())
+        }
+    }
+}
+
+fn cmd_config(path: &PathBuf, cmd: ConfigCmd) -> Result<()> {
+    let mut lib = load(path)?;
+    match cmd {
+        ConfigCmd::Show => {
+            println!("{}", toml::to_string_pretty(&lib.server)?);
+            Ok(())
+        }
+        ConfigCmd::Get { key } => {
+            println!("{}", config_get(&lib, &key)?);
+            Ok(())
+        }
+        ConfigCmd::Set { key, value } => {
+            config_set(&mut lib, &key, &value)?;
+            lib.save(path)?;
+            println!("{key} = {value}");
+            render_to_default(&lib, false)
+        }
+    }
+}
+
+fn config_get(lib: &Library, key: &str) -> Result<String> {
+    Ok(match key {
+        "title" => lib.server.title.clone(),
+        "note" => lib.server.note.clone(),
+        "http-base" => lib.server.http_base.clone(),
+        "root" => lib.server.root.clone(),
+        "default" => lib.server.default.clone(),
+        "timeout-ms" => lib.server.timeout_ms.to_string(),
+        other => bail!("unknown setting `{other}` (title, note, http-base, root, default, timeout-ms)"),
+    })
+}
+
+fn config_set(lib: &mut Library, key: &str, value: &str) -> Result<()> {
+    match key {
+        "title" => lib.server.title = value.to_string(),
+        "note" => lib.server.note = value.to_string(),
+        "http-base" => lib.server.http_base = value.trim_end_matches('/').to_string(),
+        "root" => lib.server.root = value.to_string(),
+        "default" => lib.server.default = value.to_string(),
+        "timeout-ms" => {
+            lib.server.timeout_ms = value
+                .parse()
+                .with_context(|| format!("timeout-ms wants a number, got `{value}`"))?
+        }
+        other => bail!("unknown setting `{other}` (title, note, http-base, root, default, timeout-ms)"),
+    }
+    Ok(())
+}
+
+fn render_to_default(lib: &Library, skip: bool) -> Result<()> {
+    if skip {
+        return Ok(());
+    }
+    for p in lib.problems() {
+        eprintln!("warning: {p}");
+    }
+    let text = menu::render(lib)?;
+    let dest = lib.root().join("menu.ipxe");
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&dest, text.as_bytes())
+        .with_context(|| format!("write {}", dest.display()))?;
+    println!("menu -> {}", dest.display());
+    Ok(())
+}

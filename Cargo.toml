@@ -1,0 +1,22 @@
+[package]
+name = "awen-pxe"
+version = "0.1.0"
+edition = "2021"
+description = "Self-hosted PXE/iPXE boot server: ISO library, generated boot menu, static file serving"
+license = "MIT"
+
+[[bin]]
+name = "pxe"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+tiny_http = "0.12"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true
