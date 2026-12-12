@@ -14,6 +14,29 @@ fn rule(width: usize) -> String {
     "=".repeat(width)
 }
 
+/// Compact size like iVentoy's DIR column: 8.0G / 756M.
+fn human_size(bytes: u64) -> String {
+    const G: u64 = 1024 * 1024 * 1024;
+    const M: u64 = 1024 * 1024;
+    if bytes >= G {
+        format!("{:.1}G", bytes as f64 / G as f64)
+    } else if bytes >= M {
+        format!("{}M", bytes / M)
+    } else {
+        format!("{}K", bytes / 1024)
+    }
+}
+
+/// Dashed border: "- - - - - -" sized to the menu width.
+fn dashed(width: usize) -> String {
+    let mut out = String::new();
+    while out.chars().count() + 1 < width {
+        out.push_str("- ");
+    }
+    out.push('-');
+    out
+}
+
 fn host_of(base: &str) -> String {
     let rest = base.split_once("://").map(|(_, r)| r).unwrap_or(base);
     rest.split('/').next().unwrap_or(rest).to_string()
@@ -34,6 +57,7 @@ fn rule_width(lib: &Library) -> usize {
 
 struct Layout {
     banner: Vec<String>,
+    top_rule: String,
     groups: Vec<(String, Vec<String>)>,
     footer: Vec<String>,
     note: Option<String>,
@@ -44,7 +68,9 @@ impl Layout {
     fn fixed_rows(&self) -> usize {
         // banner lines + every group header + entries + key hints
         self.banner.len()
+            + if self.top_rule.is_empty() { 1 } else { 2 }
             + self.groups.iter().map(|(_, items)| 1 + items.len()).sum::<usize>()
+            + if self.bottom_rule.is_empty() { 0 } else { 1 }
             + 1
     }
 
@@ -81,6 +107,9 @@ impl Layout {
         };
 
         let mut out = String::new();
+        if !self.top_rule.is_empty() {
+            out.push_str(&format!("item --gap --  {}\n", self.top_rule));
+        }
         for line in &self.banner {
             out.push_str(&format!("item --gap --  {line}\n"));
         }
@@ -95,19 +124,23 @@ impl Layout {
             }
             // Normal items always start at the left margin (iPXE collapses
             // extra spaces), so section headers use a bracket marker instead.
-            let label = group.to_uppercase();
-            let total = 100usize;
-            let side = (total.saturating_sub(label.len() + 4)) / 2;
-            out.push_str(&format!(
-                "item --gap --  {dash}  {label}  {dash}\n",
-                dash = "-".repeat(side)
-            ));
+            if !group.is_empty() {
+                let label = group.to_uppercase();
+                let total = 100usize;
+                let side = (total.saturating_sub(label.len() + 4)) / 2;
+                out.push_str(&format!(
+                    "item --gap --  {dash}  {label}  {dash}\n",
+                    dash = "-".repeat(side)
+                ));
+            }
             for item in items {
                 out.push_str(item);
                 out.push('\n');
             }
         }
-        let _ = bottom;
+        if !self.bottom_rule.is_empty() {
+            out.push_str(&format!("item --gap --  {}\n", self.bottom_rule));
+        }
         for line in &self.footer {
             out.push_str(&format!("item --gap --    {line}\n"));
         }
@@ -132,26 +165,48 @@ pub fn render(lib: &Library) -> Result<String> {
     let width = rule_width(lib);
     let r = rule(width);
 
-    let mut groups = Vec::new();
-    let id_width = lib
-        .enabled()
+    // One flat list: installers first, then Windows, then network/utilities.
+    // Users pick by name; section headers just cost rows.
+    fn rank(k: Kind) -> u8 {
+        match k {
+            Kind::Linux => 0,
+            Kind::Windows => 1,
+            Kind::Chain => 2,
+            _ => 3,
+        }
+    }
+    let mut entries: Vec<&crate::model::Entry> = lib.enabled().collect();
+    entries.sort_by(|a, b| (rank(a.kind), &a.label).cmp(&(rank(b.kind), &b.label)));
+
+    let id_width = entries
+        .iter()
         .map(|e| e.id.chars().count())
         .max()
         .unwrap_or(0)
         .max(12)
         + 2;
-    for group in lib.groups() {
-        let items: Vec<String> = lib
-            .enabled()
-            .filter(|e| e.group == group)
-            .map(|e| format!("item {:<w$} {}", e.id, e.label, w = id_width))
-            .collect();
-        if !items.is_empty() {
-            groups.push((group, items));
-        }
-    }
+    // Size column, like the iVentoy menu's DIR column.
+    let items: Vec<String> = entries
+        .iter()
+        .map(|e| {
+            let size = e
+                .iso
+                .as_ref()
+                .and_then(|rel| std::fs::metadata(lib.root().join(rel)).ok())
+                .map(|m| human_size(m.len()))
+                .unwrap_or_else(|| String::from("----"));
+            format!("item {:<w$} [{}] {}", e.id, size, e.label, w = id_width)
+        })
+        .collect();
+    let groups: Vec<(String, Vec<String>)> = if items.is_empty() {
+        Vec::new()
+    } else {
+        vec![(String::new(), items)]
+    };
 
+    let rule_line = dashed(width);
     let layout = Layout {
+        top_rule: rule_line,
         banner: Vec::new(),
         groups,
         footer: vec![
@@ -166,7 +221,7 @@ pub fn render(lib: &Library) -> Result<String> {
         } else {
             Some(lib.server.note.trim().to_string())
         },
-        bottom_rule: String::new(),
+        bottom_rule: dashed(width),
     };
 
     let (body, fits) = layout.render(lib);
@@ -189,7 +244,8 @@ pub fn render(lib: &Library) -> Result<String> {
     out.push_str("cpair --foreground 2 --background 0 3\n");   // separators: green
     out.push_str("cpair --foreground 0 --background 6 2\n\n"); // selection: black on teal
     out.push_str(":start\n");
-    out.push_str(&format!("menu  {}   |   {host}\n", lib.server.title));
+    let _ = &host;
+    out.push_str(&format!("menu  {}\n", lib.server.title));
     out.push_str(&body);
 
     for e in lib.enabled() {
