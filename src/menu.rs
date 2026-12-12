@@ -96,10 +96,11 @@ impl Layout {
             // Normal items always start at the left margin (iPXE collapses
             // extra spaces), so section headers use a bracket marker instead.
             let label = group.to_uppercase();
-            let pad = (40usize.saturating_sub(label.len() + 2)) / 2;
+            let total = 100usize;
+            let side = (total.saturating_sub(label.len() + 4)) / 2;
             out.push_str(&format!(
                 "item --gap --  {dash}  {label}  {dash}\n",
-                dash = "-".repeat(pad)
+                dash = "-".repeat(side)
             ));
             for item in items {
                 out.push_str(item);
