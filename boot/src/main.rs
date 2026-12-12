@@ -17,6 +17,7 @@ use uefi::boot::{self, LoadImageSource};
 use uefi::prelude::*;
 
 mod bootx86;
+mod vfs;
 mod linux;
 mod net;
 use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
@@ -38,9 +39,12 @@ const PANEL: (u8, u8, u8) = (0x16, 0x20, 0x2f);
 
 struct Entry<'a> {
     label: &'a str,
+    /// 0 = Linux (kernel/initrd), 1 = Windows (bootmgfw + BCD + wim).
+    kind: u8,
     cmdline: &'a str,
     kernel: &'a str,
     initrds: Vec<&'a str>,
+    media: &'a str,
 }
 
 struct Pack<'a> {
@@ -58,7 +62,7 @@ fn parse_pack(data: &[u8]) -> Option<Pack<'_>> {
         return None;
     }
     let version = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
-    if version != 3 {
+    if version != 4 {
         return None;
     }
     let mut pos = 8;
@@ -75,13 +79,27 @@ fn parse_pack(data: &[u8]) -> Option<Pack<'_>> {
     for _ in 0..count {
         let kind = data[pos];
         pos += 1;
-        if kind != 0 {
-            return None; // only native Linux entries in v3
-        }
         let llen = u16le(data, pos) as usize;
         pos += 2;
         let label = core::str::from_utf8(&data[pos..pos + llen]).ok()?;
         pos += llen;
+
+        if kind == 1 {
+            let mlen = u16le(data, pos) as usize;
+            pos += 2;
+            let media = core::str::from_utf8(&data[pos..pos + mlen]).ok()?;
+            pos += mlen;
+            entries.push(Entry {
+                label,
+                kind,
+                cmdline: "",
+                kernel: "",
+                initrds: Vec::new(),
+                media,
+            });
+            continue;
+        }
+
         let clen = u16le(data, pos) as usize;
         pos += 2;
         let cmdline = core::str::from_utf8(&data[pos..pos + clen]).ok()?;
@@ -99,7 +117,14 @@ fn parse_pack(data: &[u8]) -> Option<Pack<'_>> {
             initrds.push(core::str::from_utf8(&data[pos..pos + il]).ok()?);
             pos += il;
         }
-        entries.push(Entry { label, cmdline, kernel, initrds });
+        entries.push(Entry {
+            label,
+            kind,
+            cmdline,
+            kernel,
+            initrds,
+            media: "",
+        });
     }
     Some(Pack { title, server, entries })
 }
@@ -264,6 +289,40 @@ fn draw(
     }
 }
 
+
+/// Boot Windows PE from the install media: fetch the loader, BCD, boot.sdi and
+/// boot.wim, expose them as a virtual filesystem and start bootmgfw from it.
+fn boot_windows(server: [u8; 4], media: &str, image: Handle) -> Result<(), String> {
+    let mut vfs = vfs::Vfs::new();
+    let _ = uefi::println!("win: media={media}");
+
+    let loader = net::tftp_get(server, &alloc::format!("{media}efi/boot/bootx64.efi"))?;
+    let _ = uefi::println!("win: bootmgfw {} bytes", loader.len());
+    vfs.add("\\EFI\\BOOT\\BOOTX64.EFI", loader);
+
+    let bcd = net::tftp_get(server, &alloc::format!("{media}efi/microsoft/boot/bcd"))?;
+    vfs.add("\\EFI\\Microsoft\\Boot\\BCD", bcd.clone());
+    let _ = uefi::println!("win: bcd {} bytes", bcd.len());
+    vfs.add("\\boot\\bcd", bcd);
+
+    let sdi = net::tftp_get(server, &alloc::format!("{media}boot/boot.sdi"))?;
+    let _ = uefi::println!("win: boot.sdi {} bytes", sdi.len());
+    vfs.add("\\boot\\boot.sdi", sdi);
+
+    let wim = net::tftp_get(server, &alloc::format!("{media}sources/boot.wim"))?;
+    let _ = uefi::println!("win: boot.wim {} bytes", wim.len());
+    vfs.add("\\sources\\boot.wim", wim);
+
+    vfs.seal();
+    let _ = uefi::println!("win: installing vfs");
+    let handle = vfs::install(alloc::boxed::Box::new(vfs)).map_err(|e| alloc::format!("vfs: {e:?}"))?;
+    let _ = uefi::println!("win: loading bootmgfw from vfs");
+    let _ = handle;
+    let child = vfs::load_from(handle, "\\EFI\\BOOT\\BOOTX64.EFI", image)
+        .map_err(|e| alloc::format!("load bootmgfw: {e:?}"))?;
+    uefi::boot::start_image(child).map_err(|e| alloc::format!("start bootmgfw: {e:?}"))
+}
+
 fn wait_key(st: &mut SystemTable<Boot>) -> Option<Key> {
     loop {
         if let Ok(Some(k)) = st.stdin().read_key() {
@@ -313,6 +372,13 @@ fn main(image: Handle, mut st: SystemTable<Boot>) -> Status {
         return Status::ABORTED;
     }
 
+    let _ = writeln!(
+        st.stdout(),
+        "polaris-boot: pack ok, entries={} first_kind={}",
+        pack.entries.len(),
+        pack.entries.first().map(|e| e.kind).unwrap_or(9)
+    );
+
     // Grab a lease up front so the first Enter is not delayed.
     if let Err(e) = net::dhcp() {
         let _ = writeln!(st.stdout(), "polaris-boot: dhcp failed: {e}");
@@ -321,8 +387,10 @@ fn main(image: Handle, mut st: SystemTable<Boot>) -> Status {
     let mut selected = 0usize;
     let mut message: Option<String> = None;
 
+    let _ = writeln!(st.stdout(), "polaris-boot: entering menu loop");
     loop {
         draw_menu(&pack, selected, message.as_deref());
+        let _ = writeln!(st.stdout(), "polaris-boot: drawn, waiting for key");
         message = None;
 
         let key = match wait_key(&mut st) {
@@ -346,6 +414,18 @@ fn main(image: Handle, mut st: SystemTable<Boot>) -> Status {
             Key::Printable(ch) => {
                 if ch == uefi::Char16::try_from('\r').unwrap() {
                     let e = &pack.entries[selected];
+                    if e.kind == 1 {
+                        let r = boot_windows(pack.server, e.media, image);
+                        let msg = match r {
+                            Ok(()) => alloc::string::String::from("windows returned unexpectedly"),
+                            Err(x) => {
+                                let _ = uefi::println!("win: FAILED: {x}");
+                                x
+                            }
+                        };
+                        message = Some(msg);
+                        continue;
+                    }
                     match net::tftp_get(pack.server, e.kernel) {
                         Ok(kernel) => {
                             let mut initrd: Vec<u8> = Vec::new();

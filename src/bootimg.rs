@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const PACK_MAGIC: &[u8; 4] = b"POLB";
-const PACK_VERSION: u32 = 3;
+const PACK_VERSION: u32 = 4;
 
 /// Entries the graphical menu can hand to iPXE.
 fn bootable(e: &Entry) -> bool {
@@ -75,12 +75,22 @@ fn script_for(lib: &Library, e: &Entry) -> Result<String> {
     Ok(s)
 }
 
-/// Serialise the app's payload pack (version 3: native Linux entries).
-pub fn build_pack(
-    title: &str,
-    server: [u8; 4],
-    items: &[(String, String, String, Vec<String>)],
-) -> Vec<u8> {
+/// One menu entry for the pack.
+pub enum PackEntry {
+    Linux {
+        label: String,
+        cmdline: String,
+        kernel: String,
+        initrds: Vec<String>,
+    },
+    Windows {
+        label: String,
+        media: String,
+    },
+}
+
+/// Serialise the app's payload pack (version 4: Linux + Windows entries).
+pub fn build_pack(title: &str, server: [u8; 4], items: &[PackEntry]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(PACK_MAGIC);
     out.extend_from_slice(&PACK_VERSION.to_le_bytes());
@@ -89,22 +99,35 @@ pub fn build_pack(
     out.extend_from_slice(t);
     out.extend_from_slice(&server);
     out.extend_from_slice(&(items.len() as u16).to_le_bytes());
-    for (label, cmdline, kernel, initrds) in items {
-        out.push(0); // kind: linux
-        let l = label.as_bytes();
-        out.extend_from_slice(&(l.len() as u16).to_le_bytes());
-        out.extend_from_slice(l);
-        let c = cmdline.as_bytes();
-        out.extend_from_slice(&(c.len() as u16).to_le_bytes());
-        out.extend_from_slice(c);
-        let k = kernel.as_bytes();
-        out.extend_from_slice(&(k.len() as u16).to_le_bytes());
-        out.extend_from_slice(k);
-        out.extend_from_slice(&(initrds.len() as u16).to_le_bytes());
-        for i in initrds {
-            let b = i.as_bytes();
-            out.extend_from_slice(&(b.len() as u16).to_le_bytes());
-            out.extend_from_slice(b);
+    for item in items {
+        match item {
+            PackEntry::Linux { label, cmdline, kernel, initrds } => {
+                out.push(0);
+                let l = label.as_bytes();
+                out.extend_from_slice(&(l.len() as u16).to_le_bytes());
+                out.extend_from_slice(l);
+                let c = cmdline.as_bytes();
+                out.extend_from_slice(&(c.len() as u16).to_le_bytes());
+                out.extend_from_slice(c);
+                let k = kernel.as_bytes();
+                out.extend_from_slice(&(k.len() as u16).to_le_bytes());
+                out.extend_from_slice(k);
+                out.extend_from_slice(&(initrds.len() as u16).to_le_bytes());
+                for i in initrds {
+                    let b = i.as_bytes();
+                    out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+                    out.extend_from_slice(b);
+                }
+            }
+            PackEntry::Windows { label, media } => {
+                out.push(1);
+                let l = label.as_bytes();
+                out.extend_from_slice(&(l.len() as u16).to_le_bytes());
+                out.extend_from_slice(l);
+                let m = media.as_bytes();
+                out.extend_from_slice(&(m.len() as u16).to_le_bytes());
+                out.extend_from_slice(m);
+            }
         }
     }
     out
@@ -175,21 +198,32 @@ pub fn install(lib: &mut Library) -> Result<Report> {
     let out_dir = root.join("boot");
     std::fs::create_dir_all(&out_dir)?;
 
-    let mut items: Vec<(String, String, String, Vec<String>)> = Vec::new();
-    for e in lib.entries.iter().filter(|e| e.enabled && e.kind == Kind::Linux) {
-        let kernel = e
-            .kernel
-            .clone()
-            .with_context(|| format!("`{}`: linux entry without kernel", e.id))?;
-        items.push((
-            e.label.clone(),
-            e.cmdline.clone(),
-            kernel,
-            e.initrd.clone(),
-        ));
+    let mut items: Vec<PackEntry> = Vec::new();
+    for e in lib.entries.iter().filter(|e| e.enabled) {
+        match e.kind {
+            Kind::Linux => {
+                let kernel = e
+                    .kernel
+                    .clone()
+                    .with_context(|| format!("`{}`: linux entry without kernel", e.id))?;
+                items.push(PackEntry::Linux {
+                    label: e.label.clone(),
+                    cmdline: e.cmdline.clone(),
+                    kernel,
+                    initrds: e.initrd.clone(),
+                });
+            }
+            Kind::Windows => {
+                items.push(PackEntry::Windows {
+                    label: e.label.clone(),
+                    media: format!("media/{}/", e.id),
+                });
+            }
+            _ => {}
+        }
     }
     if items.is_empty() {
-        bail!("no linux entries to put in the graphical menu");
+        bail!("no bootable entries to put in the graphical menu");
     }
 
     let server = server_ip(&lib.server.http_base)?;
