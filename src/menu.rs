@@ -14,6 +14,11 @@ fn rule(width: usize) -> String {
     "=".repeat(width)
 }
 
+/// iPXE's console font draws byte 0xFF as a blank cell, and it is not treated
+/// as whitespace when the command line is split, so it survives as column
+/// padding (ordinary spaces collapse to one).
+const NBSP: char = '\u{ff}';
+
 /// Compact size like iVentoy's DIR column: 8.0G / 756M.
 fn human_size(bytes: u64) -> String {
     const G: u64 = 1024 * 1024 * 1024;
@@ -68,7 +73,7 @@ impl Layout {
     fn fixed_rows(&self) -> usize {
         // banner lines + every group header + entries + key hints
         self.banner.len()
-            + if self.top_rule.is_empty() { 1 } else { 2 }
+            + if self.top_rule.is_empty() { 2 } else { 3 }
             + self.groups.iter().map(|(_, items)| 1 + items.len()).sum::<usize>()
             + if self.bottom_rule.is_empty() { 0 } else { 1 }
             + 1
@@ -107,6 +112,11 @@ impl Layout {
         };
 
         let mut out = String::new();
+        out.push_str(&format!(
+            "item --gap --  DIR{}{}ISO   BOOT   MENU\n",
+            NBSP.to_string().repeat(3),
+            NBSP.to_string().repeat(2)
+        ));
         if !self.top_rule.is_empty() {
             out.push_str(&format!("item --gap --  {}\n", self.top_rule));
         }
@@ -194,8 +204,20 @@ pub fn render(lib: &Library) -> Result<String> {
                 .as_ref()
                 .and_then(|rel| std::fs::metadata(lib.root().join(rel)).ok())
                 .map(|m| human_size(m.len()))
-                .unwrap_or_else(|| String::from("----"));
-            format!("item {:<w$} [{}] {}", e.id, size, e.label, w = id_width)
+                .unwrap_or_else(|| String::from("-"));
+            // Right-align the size in a six-cell column with blank-cell
+            // padding, then a two-cell gutter: numbers and the dash both end at
+            // the same column and the labels line up.
+            let pad = 6usize.saturating_sub(size.chars().count());
+            format!(
+                "item {:<w$} {}{}{}{}",
+                e.id,
+                NBSP.to_string().repeat(pad),
+                size,
+                NBSP.to_string().repeat(2),
+                e.label,
+                w = id_width
+            )
         })
         .collect();
     let groups: Vec<(String, Vec<String>)> = if items.is_empty() {

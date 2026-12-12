@@ -509,7 +509,7 @@ fn cmd_menu(path: &PathBuf, cmd: MenuCmd) -> Result<()> {
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(&dest, &text)
+            std::fs::write(&dest, ipxe_bytes(&text))
                 .with_context(|| format!("write {}", dest.display()))?;
             println!("wrote {} ({} bytes)", dest.display(), text.len());
             Ok(())
@@ -570,6 +570,22 @@ fn config_set(lib: &mut Library, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// iPXE wants byte 0xFF for the blank cell we use as column padding; a Rust
+/// `String` would encode it as UTF-8 (0xC3 0xBF) and the menu would show two
+/// glyphs, so convert explicitly.
+fn ipxe_bytes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch == '\u{ff}' {
+            out.push(0xff);
+        } else {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+        }
+    }
+    out
+}
+
 fn render_to_default(lib: &Library, skip: bool) -> Result<()> {
     if skip {
         return Ok(());
@@ -582,7 +598,7 @@ fn render_to_default(lib: &Library, skip: bool) -> Result<()> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&dest, text.as_bytes())
+    std::fs::write(&dest, ipxe_bytes(&text))
         .with_context(|| format!("write {}", dest.display()))?;
     println!("menu -> {}", dest.display());
     Ok(())
