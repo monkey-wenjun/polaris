@@ -154,10 +154,13 @@ pub fn render(lib: &Library) -> Result<String> {
     let layout = Layout {
         banner: Vec::new(),
         groups,
-        footer: vec![format!(
-            "Up/Down select   Enter boot   Esc cancel   auto-boot {}s",
-            lib.server.timeout_ms / 1000
-        )],
+        footer: vec![
+            format!(
+                "Up/Down select   Enter boot   Esc cancel   auto-boot {}s",
+                lib.server.timeout_ms / 1000
+            ),
+            String::from("by awen   |   https://www.awen.me"),
+        ],
         note: if lib.server.note.trim().is_empty() {
             None
         } else {
