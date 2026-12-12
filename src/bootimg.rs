@@ -272,7 +272,7 @@ pub fn install(lib: &mut Library) -> Result<Report> {
     // Make the iPXE menu point at it.
     let entry = Entry {
         id: "graphical".into(),
-        label: format!("Graphical boot menu  ({} entries)", items.len()),
+        label: format!("Graphical boot menu  (Linux only, {} entries)", items.len()),
         group: "Menu".into(),
         kind: Kind::Chain,
         enabled: true,

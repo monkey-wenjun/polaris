@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Polaris · 网络启动</title>
+<meta name="description" content="自建 PXE / iPXE 网络启动服务：Linux 与 Windows 一键安装">
+<style>
+  :root {
+    --bg: #06090f;
+    --panel: #0d131c;
+    --line: #1c2635;
+    --green: #35d07f;
+    --amber: #f0b429;
+    --text: #d5dce6;
+    --dim: #7d8a9c;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background:
+      radial-gradient(1200px 600px at 50% -200px, #10202e 0%, rgba(6,9,15,0) 70%),
+      var(--bg);
+    color: var(--text);
+    font: 15px/1.7 ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 72px 24px 96px; }
+  header { text-align: center; margin-bottom: 44px; }
+  h1 {
+    margin: 0 0 10px;
+    font-size: 26px;
+    letter-spacing: .34em;
+    color: var(--green);
+    font-weight: 600;
+    text-transform: uppercase;
+  }
+  .sub { color: var(--dim); font-size: 13px; letter-spacing: .12em; }
+  .rule { height: 2px; background: var(--green); opacity: .8; margin: 22px 0 0; }
+  .panel {
+    border: 1px solid var(--line);
+    background: linear-gradient(180deg, rgba(53,208,127,.04), rgba(53,208,127,0));
+    border-radius: 10px;
+    padding: 22px 24px;
+    margin: 28px 0;
+  }
+  .section-title {
+    color: var(--green);
+    font-size: 13px;
+    letter-spacing: .18em;
+    margin: 0 0 14px;
+    text-transform: uppercase;
+  }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: 7px 0; border-bottom: 1px dashed rgba(255,255,255,.06); }
+  li:last-child { border-bottom: 0; }
+  .tag {
+    display: inline-block;
+    min-width: 74px;
+    color: var(--dim);
+    font-size: 12px;
+  }
+  a { color: var(--amber); text-decoration: none; border-bottom: 1px dotted rgba(240,180,41,.4); }
+  a:hover { border-bottom-color: var(--amber); }
+  footer { margin-top: 40px; text-align: center; color: var(--dim); font-size: 13px; }
+  .prompt { color: var(--green); }
+  code { color: var(--text); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Polaris</h1>
+    <div class="sub">PXE&nbsp;·&nbsp;自建网络启动服务&nbsp;·&nbsp;UEFI / BIOS</div>
+    <div class="rule"></div>
+  </header>
+
+  <div class="panel">
+    <p class="section-title">它是什么</p>
+    <p style="margin:0">这台机器是一台自建的 <strong>PXE / iPXE 引导服务器</strong>：局域网内的电脑开机按网络启动，
+    就能进入统一菜单，直接安装或进入系统，不需要 U 盘和光盘。ISO 库、启动菜单、内核与 initrd 全部由
+    <code>polaris</code> 这个 CLI 自动生成和维护。</p>
+  </div>
+
+  <div class="panel">
+    <p class="section-title">当前可引导</p>
+    <ul>
+      <li><span class="tag">Linux</span> Debian 13.7 &nbsp;·&nbsp; netinst 安装器</li>
+      <li><span class="tag">Linux</span> Ubuntu 26.04.1 LTS &nbsp;·&nbsp; live server</li>
+      <li><span class="tag">Linux</span> Arch Linux 2026.09 &nbsp;·&nbsp; install / live</li>
+      <li><span class="tag">Linux</span> fnOS 1.2 &nbsp;·&nbsp; 飞牛 NAS 安装</li>
+      <li><span class="tag">Linux</span> RuiShu Router OS &nbsp;·&nbsp; x86_64 live</li>
+      <li><span class="tag">Windows</span> Windows 11 25H2 / 26300 &nbsp;·&nbsp; 中文 x64</li>
+      <li><span class="tag">其它</span> netboot.xyz &nbsp;·&nbsp; 本地硬盘启动 &nbsp;·&nbsp; iPXE shell</li>
+    </ul>
+  </div>
+
+  <div class="panel">
+    <p class="section-title">怎么用</p>
+    <p style="margin:0 0 10px">开机时选择网卡启动（PXE / Network Boot），或者按 <code>F12</code> 在启动菜单里选网络。</p>
+    <p style="margin:0">菜单默认 60 秒后从本地硬盘启动，不会误装系统。</p>
+  </div>
+
+  <footer>
+    <div><span class="prompt">&gt;</span> 作者：阿文 &nbsp;·&nbsp; 博客：<a href="https://www.awen.me" rel="me">https://www.awen.me</a></div>
+    <div style="margin-top:8px">Polaris — self-hosted network boot</div>
+  </footer>
+</div>
+</body>
+</html>
