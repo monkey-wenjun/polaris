@@ -209,7 +209,7 @@ src/                CLI: library, ISO reader, recipes, menu renderer, HTTP serve
 boot/               graphical UEFI menu (uefi-rs): GOP UI, TFTP, bzImage loader
 patches/            iPXE patch for the 80x25 console
 contrib/            helper scripts (patched iPXE build)
-site/               the boot.awen.me landing page
+site/               the boot.awen.me landing page (screenshot: docs/site.png)
 install.sh          one-shot server setup
 ```
 
