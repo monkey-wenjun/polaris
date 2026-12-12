@@ -1,13 +1,19 @@
 From: Polaris <polaris@awen.me>
-Subject: [PATCH] efi_console: prefer an 80-column text mode
+Subject: [PATCH] efi_console: 80-column text mode and blank cell padding
 
-Firmware hands iPXE a very wide GOP text mode (160x50 on most machines these
-days). The iPXE menu then renders in a corner with tiny glyphs, and the
-selection bar does not span the screen.
+Two small changes that make the iPXE menu look deliberate on real firmware.
 
-Pick 80x25 when the firmware offers it: glyphs come out twice as large, the
-menu fills the width, and the firmware centres the 80-column text area, which
-is what makes the boot menu look deliberate instead of left-aligned.
+1. Firmware hands iPXE a very wide GOP text mode (160x50 on most machines
+   these days). The menu then renders in a corner with tiny glyphs and the
+   selection bar does not span the screen. Pick 80x25 when the firmware
+   offers it: glyphs come out twice as large, the menu fills the width, and
+   the firmware centres the 80-column text area.
+
+2. Polaris pads menu columns with byte 0xFF because it is not whitespace and
+   therefore survives iPXE's argument re-splitting. The console layer decodes
+   UTF-8, so 0xFF becomes U+FFFD, and firmware fonts disagree on how to draw
+   that: some leave it blank, others print a box. Render invalid bytes as a
+   plain space instead.
 
 Build it with:
 
@@ -16,13 +22,26 @@ Build it with:
     cd src && make -j$(nproc) bin-x86_64-efi/snponly.efi bin/undionly.kpxe
 
 ---
- interface/efi/efi_console.c | 20 ++++++++++++++++++++
- 1 file changed, 20 insertions(+)
+ src/interface/efi/efi_console.c | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
 
 diff --git a/src/interface/efi/efi_console.c b/src/interface/efi/efi_console.c
 --- a/src/interface/efi/efi_console.c
 +++ b/src/interface/efi/efi_console.c
-@@ -428,6 +428,26 @@ static void efi_console_init ( void ) {
+@@ -229,6 +229,12 @@ static void efi_putchar ( int character ) {
+ 	if ( character & ~( ( wchar_t ) -1UL ) )
+ 		character = UTF8_INVALID;
+ 
++	/* Polaris: menu columns are padded with 0xFF, which the UTF-8 decoder
++	 * turns into U+FFFD. Firmware fonts draw that as a box (or nothing), so
++	 * render an invalid byte as a plain space. */
++	if ( character == UTF8_INVALID )
++		character = 0x20;
++
+ 	/* Output character */
+ 	wstr[0] = character;
+ 	wstr[1] = L'\0';
+@@ -428,6 +434,26 @@ static void efi_console_init ( void ) {
  		}
  	}
  

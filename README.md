@@ -108,8 +108,11 @@ firmware. Two details make it look like a product rather than a debug screen:
 **80×25 console.** Firmware normally hands iPXE a 160×50 GOP text mode, which
 draws the menu in a corner with tiny glyphs. `patches/ipxe-80x25.patch` asks
 the firmware for 80×25 instead: glyphs get twice as large, the menu fills the
-width, and the firmware centres the text area. `install.sh` uses upstream
-firmware by default; run `contrib/build-ipxe.sh` to build the patched one.
+width, and the firmware centres the text area. The same patch also renders
+byte `0xFF` as a plain space: some firmware draws the UTF-8 replacement
+character as a box, which turns the padding into visible garbage. `install.sh`
+uses upstream firmware by default; run `contrib/build-ipxe.sh` to build the
+patched one.
 
 **Aligned columns.** iPXE re-splits `item` arguments on whitespace, so runs of
 spaces collapse and tables do not line up. Byte `0xFF` is drawn as a blank
@@ -223,6 +226,9 @@ install.sh          one-shot server setup
 * `polaris-boot.efi` is Linux-only by design (see above).
 * No container image on purpose: DHCP and TFTP need the host's broadcast
   domain. Run Polaris on the machine that owns the LAN, not behind a bridge.
+* Ubuntu's live-server `url=` boot downloads the whole ISO into RAM. Budget
+  RAM >= ISO size + 2 GB, or casper drops to an initramfs shell with
+  `No space left on device`.
 
 ## License
 
