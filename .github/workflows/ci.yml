@@ -27,6 +27,3 @@ jobs:
 
       - name: Build the graphical EFI menu
         run: cargo build --release --locked --manifest-path boot/Cargo.toml --target x86_64-unknown-uefi
-
-      - name: Shellcheck the installer
-        run: shellcheck install.sh contrib/build-ipxe.sh || true

@@ -56,6 +56,14 @@ done
 
 [ "$(id -u)" -eq 0 ] || { echo "run this with sudo" >&2; exit 1; }
 
+for tool in ip useradd curl install; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "missing required tool: $tool" >&2; exit 1; }
+done
+if [ "$DO_SERVICE" -eq 1 ] && ! command -v systemctl >/dev/null 2>&1; then
+    echo "no systemd here; re-run with --no-service and start 'polaris serve' yourself" >&2
+    exit 1
+fi
+
 SRC=$(cd "$(dirname "$0")" && pwd)
 PORT=${BIND##*:}
 HTTP_ROOT=$PREFIX/http
