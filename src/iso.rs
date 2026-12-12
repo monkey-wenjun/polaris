@@ -60,7 +60,11 @@ fn parse_record(buf: &[u8], joliet: bool) -> Option<Record> {
     let raw = &buf[33..33 + name_len];
     let name = if raw.len() == 1 && (raw[0] == 0 || raw[0] == 1) {
         // In Joliet these are still single bytes, not UCS-2.
-        if raw[0] == 0 { ".".to_string() } else { "..".to_string() }
+        if raw[0] == 0 {
+            ".".to_string()
+        } else {
+            "..".to_string()
+        }
     } else if joliet {
         let units: Vec<u16> = raw
             .chunks_exact(2)
@@ -71,7 +75,12 @@ fn parse_record(buf: &[u8], joliet: bool) -> Option<Record> {
         String::from_utf8_lossy(raw).to_string()
     };
     let name = clean_name(&name, is_dir);
-    Some(Record { name, lba, size, is_dir })
+    Some(Record {
+        name,
+        lba,
+        size,
+        is_dir,
+    })
 }
 
 fn clean_name(name: &str, is_dir: bool) -> String {
@@ -96,8 +105,7 @@ fn clean_name(name: &str, is_dir: bool) -> String {
 
 impl Iso {
     pub fn open(path: &Path) -> Result<Self> {
-        let mut file =
-            File::open(path).with_context(|| format!("open ISO {}", path.display()))?;
+        let mut file = File::open(path).with_context(|| format!("open ISO {}", path.display()))?;
         let total = file.metadata()?.len();
         if total < 17 * SECTOR {
             bail!("{} is too small to be an ISO image", path.display());
@@ -122,7 +130,10 @@ impl Iso {
                 }
                 0x02 => {
                     // Joliet UCS-2 escape sequence.
-                    if buf[88] == b'%' && buf[89] == b'/' && (buf[90] == b'E' || buf[90] == b'@' || buf[90] == b'C') {
+                    if buf[88] == b'%'
+                        && buf[89] == b'/'
+                        && (buf[90] == b'E' || buf[90] == b'@' || buf[90] == b'C')
+                    {
                         sup = Some(buf);
                     }
                 }
@@ -156,14 +167,6 @@ impl Iso {
 
     pub fn volume_id(&self) -> &str {
         &self.volume_id
-    }
-
-    pub fn joliet(&self) -> bool {
-        self.joliet
-    }
-
-    pub fn len(&self) -> usize {
-        self.files.len()
     }
 
     fn read_dir(&mut self, rec: &Record) -> Result<Vec<Record>> {
@@ -221,14 +224,12 @@ impl Iso {
     /// Case-insensitive lookup, `/a/b` and `a/b` are equivalent.
     pub fn find(&self, path: &str) -> Option<&Record> {
         let want = normalise_path(path);
-        self.files
-            .get(&want)
-            .or_else(|| {
-                self.files
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(&want))
-                    .map(|(_, v)| v)
-            })
+        self.files.get(&want).or_else(|| {
+            self.files
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&want))
+                .map(|(_, v)| v)
+        })
     }
 
     pub fn paths(&self) -> impl Iterator<Item = (&String, &Record)> {
@@ -248,8 +249,7 @@ impl Iso {
         }
         self.file
             .seek(SeekFrom::Start(rec.lba as u64 * self.block))?;
-        let mut out = File::create(dst)
-            .with_context(|| format!("create {}", dst.display()))?;
+        let mut out = File::create(dst).with_context(|| format!("create {}", dst.display()))?;
         let mut limited = (&mut self.file).take(rec.size);
         let copied = io::copy(&mut limited, &mut out)?;
         Ok(copied)

@@ -10,10 +10,6 @@ use anyhow::{bail, Result};
 /// Rows an iPXE menubox can display at once (measured on 2.0.0 / 160x36 console).
 const MAX_ROWS: usize = 20;
 
-fn rule(width: usize) -> String {
-    "=".repeat(width)
-}
-
 /// iPXE's console font draws byte 0xFF as a blank cell, and it is not treated
 /// as whitespace when the command line is split, so it survives as column
 /// padding (ordinary spaces collapse to one).
@@ -40,11 +36,6 @@ fn dashed(width: usize) -> String {
     }
     out.push('-');
     out
-}
-
-fn host_of(base: &str) -> String {
-    let rest = base.split_once("://").map(|(_, r)| r).unwrap_or(base);
-    rest.split('/').next().unwrap_or(rest).to_string()
 }
 
 /// Width of the rule lines: long enough to look deliberate, short enough that
@@ -74,7 +65,11 @@ impl Layout {
         // banner lines + every group header + entries + key hints
         self.banner.len()
             + if self.top_rule.is_empty() { 2 } else { 3 }
-            + self.groups.iter().map(|(_, items)| 1 + items.len()).sum::<usize>()
+            + self
+                .groups
+                .iter()
+                .map(|(_, items)| 1 + items.len())
+                .sum::<usize>()
             + if self.bottom_rule.is_empty() { 0 } else { 1 }
             + 1
     }
@@ -83,10 +78,9 @@ impl Layout {
         let base_rows = self.fixed_rows();
         let mut note = self.note.clone();
         let mut blanks = true;
-        let mut bottom = false;
 
         // Shed decorations in order of least importance until the menu fits.
-        let (note, blanks, bottom) = loop {
+        let (note, blanks) = loop {
             let mut rows = base_rows;
             if note.is_some() {
                 rows += 1;
@@ -94,20 +88,15 @@ impl Layout {
             if blanks {
                 rows += self.groups.len().saturating_sub(1);
             }
-            if bottom {
-                rows += 1;
-            }
             if rows <= MAX_ROWS {
-                break (note, blanks, bottom);
+                break (note, blanks);
             }
             if blanks {
                 blanks = false;
             } else if note.is_some() {
                 note = None;
-            } else if bottom {
-                bottom = false;
             } else {
-                break (note, false, false);
+                break (note, false);
             }
         };
 
@@ -171,9 +160,7 @@ pub fn render(lib: &Library) -> Result<String> {
     }
 
     let base = lib.server.http_base.trim_end_matches('/');
-    let host = host_of(base);
     let width = rule_width(lib);
-    let r = rule(width);
 
     // One flat list: installers first, then Windows, then network/utilities.
     // Users pick by name; section headers just cost rows.
@@ -261,12 +248,11 @@ pub fn render(lib: &Library) -> Result<String> {
     out.push_str("# Edit the library, then run: pxe menu render\n");
     out.push_str(&format!("set base {base}\n"));
     // iVentoy-style: black background, green accents, teal selection bar.
-    out.push_str("cpair --foreground 2 --background 0 0\n");   // title / default: green
-    out.push_str("cpair --foreground 15 --background 0 1\n");  // entries: white
-    out.push_str("cpair --foreground 2 --background 0 3\n");   // separators: green
+    out.push_str("cpair --foreground 2 --background 0 0\n"); // title / default: green
+    out.push_str("cpair --foreground 15 --background 0 1\n"); // entries: white
+    out.push_str("cpair --foreground 2 --background 0 3\n"); // separators: green
     out.push_str("cpair --foreground 0 --background 6 2\n\n"); // selection: black on teal
     out.push_str(":start\n");
-    let _ = &host;
     out.push_str(&format!("menu  {}\n", lib.server.title));
     out.push_str(&body);
 
@@ -310,7 +296,10 @@ fn emit_stanza(out: &mut String, e: &Entry) -> Result<()> {
                 .wimboot
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("`{}`: windows entry without wimboot", e.id))?;
-            out.push_str(&format!("kernel {base}/{}\n", wimboot.trim_start_matches('/')));
+            out.push_str(&format!(
+                "kernel {base}/{}\n",
+                wimboot.trim_start_matches('/')
+            ));
             for f in &e.files {
                 out.push_str(&format!(
                     "initrd {base}/{} {}\n",

@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+          targets: x86_64-unknown-uefi
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Build CLI
+        run: cargo build --release --locked
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build the graphical EFI menu
+        run: cargo build --release --locked --manifest-path boot/Cargo.toml --target x86_64-unknown-uefi
+
+      - name: Shellcheck the installer
+        run: shellcheck install.sh contrib/build-ipxe.sh || true

@@ -54,10 +54,9 @@ fn split_host_port(base: &str) -> Option<(String, u16)> {
         _ => return None,
     };
     match authority.rsplit_once(':') {
-        Some((host, port)) if !host.is_empty() => Some((
-            host.to_string(),
-            port.parse().ok().filter(|p| *p > 0)?,
-        )),
+        Some((host, port)) if !host.is_empty() => {
+            Some((host.to_string(), port.parse().ok().filter(|p| *p > 0)?))
+        }
         _ => Some((authority.to_string(), default_port)),
     }
 }
@@ -69,8 +68,10 @@ pub fn run(lib: &Library, library_path: &Path, probe: bool) -> Report {
     if library_path.is_file() {
         r.ok.push(format!("library {}", library_path.display()));
     } else {
-        r.fail
-            .push(format!("library {} is missing (run `polaris init`)", library_path.display()));
+        r.fail.push(format!(
+            "library {} is missing (run `polaris init`)",
+            library_path.display()
+        ));
     }
 
     if root.is_dir() {
@@ -104,8 +105,10 @@ pub fn run(lib: &Library, library_path: &Path, probe: bool) -> Report {
                     if exists(&root, iso) {
                         r.ok.push(format!("{}: {iso}", e.id));
                     } else {
-                        r.warn
-                            .push(format!("{}: ISO {iso} is not served (cmdline may still work)", e.id));
+                        r.warn.push(format!(
+                            "{}: ISO {iso} is not served (cmdline may still work)",
+                            e.id
+                        ));
                     }
                 }
             }
@@ -131,10 +134,8 @@ pub fn run(lib: &Library, library_path: &Path, probe: bool) -> Report {
                     if u.starts_with(base) {
                         r.ok.push(format!("{}: chain {u} (local)", e.id));
                     } else if u.starts_with("http://") {
-                        r.warn.push(format!(
-                            "{}: chain URL {} is plaintext http",
-                            e.id, u
-                        ));
+                        r.warn
+                            .push(format!("{}: chain URL {} is plaintext http", e.id, u));
                     } else {
                         r.ok.push(format!("{}: chain {u}", e.id));
                     }
@@ -149,7 +150,10 @@ pub fn run(lib: &Library, library_path: &Path, probe: bool) -> Report {
             let stanzas = text.lines().filter(|l| l.starts_with(':')).count();
             r.ok.push(format!("menu renders ({stanzas} labels)"));
             if text.len() > 60_000 {
-                r.warn.push(format!("menu is {} bytes, iPXE likes small scripts", text.len()));
+                r.warn.push(format!(
+                    "menu is {} bytes, iPXE likes small scripts",
+                    text.len()
+                ));
             }
         }
         Err(e) => r.fail.push(format!("menu render failed: {e}")),
@@ -175,9 +179,7 @@ pub fn run(lib: &Library, library_path: &Path, probe: bool) -> Report {
         match split_host_port(&lib.server.http_base) {
             Some((host, port)) => match std::net::TcpStream::connect((host.as_str(), port)) {
                 Ok(_) => r.ok.push(format!("{host}:{port} reachable")),
-                Err(e) => r
-                    .fail
-                    .push(format!("cannot connect to {host}:{port}: {e}")),
+                Err(e) => r.fail.push(format!("cannot connect to {host}:{port}: {e}")),
             },
             None => r
                 .fail

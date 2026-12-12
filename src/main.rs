@@ -6,6 +6,7 @@ mod menu;
 mod model;
 mod recipes;
 mod serve;
+mod service;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -70,6 +71,34 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ConfigCmd,
     },
+    /// Install and control the systemd service.
+    Service {
+        #[command(subcommand)]
+        cmd: ServiceCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServiceCmd {
+    /// Write the unit file and start it (needs root).
+    Install {
+        /// Address to listen on.
+        #[arg(long, default_value = "0.0.0.0:80")]
+        bind: String,
+        /// System user the service runs as.
+        #[arg(long, default_value = "polaris")]
+        user: String,
+        /// Print the unit file instead of installing it.
+        #[arg(long)]
+        dry_run: bool,
+        /// Install the unit but do not enable/start it.
+        #[arg(long)]
+        no_start: bool,
+    },
+    /// Show whether the unit is installed and running.
+    Status,
+    /// Stop the unit and delete it.
+    Uninstall,
 }
 
 #[derive(Subcommand)]
@@ -234,6 +263,16 @@ fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Config { cmd } => cmd_config(&path, cmd),
+        Cmd::Service { cmd } => match cmd {
+            ServiceCmd::Install {
+                bind,
+                user,
+                dry_run,
+                no_start,
+            } => service::install(&path, &bind, &user, dry_run, no_start),
+            ServiceCmd::Status => service::status(),
+            ServiceCmd::Uninstall => service::uninstall(),
+        },
     }
 }
 
@@ -249,7 +288,10 @@ fn load(path: &PathBuf) -> Result<Library> {
 
 fn cmd_init(path: &PathBuf, force: bool) -> Result<()> {
     if path.exists() && !force {
-        bail!("{} already exists (use --force to overwrite)", path.display());
+        bail!(
+            "{} already exists (use --force to overwrite)",
+            path.display()
+        );
     }
     let mut lib = Library::default();
     lib.group_order = vec![
@@ -325,13 +367,15 @@ fn cmd_entry(path: &PathBuf, cmd: EntryCmd) -> Result<()> {
                     e.label
                 );
             }
-            println!("\n{} entries, default `{}`", lib.entries.len(), lib.server.default);
+            println!(
+                "\n{} entries, default `{}`",
+                lib.entries.len(),
+                lib.server.default
+            );
             Ok(())
         }
         EntryCmd::Show { id } => {
-            let e = lib
-                .entry(&id)
-                .with_context(|| format!("no entry `{id}`"))?;
+            let e = lib.entry(&id).with_context(|| format!("no entry `{id}`"))?;
             println!("{}", toml::to_string_pretty(e)?);
             Ok(())
         }
@@ -345,8 +389,7 @@ fn cmd_entry(path: &PathBuf, cmd: EntryCmd) -> Result<()> {
             let script = match (add.script, add.script_file) {
                 (Some(s), _) => Some(s),
                 (None, Some(p)) => Some(
-                    std::fs::read_to_string(&p)
-                        .with_context(|| format!("read {}", p.display()))?,
+                    std::fs::read_to_string(&p).with_context(|| format!("read {}", p.display()))?,
                 ),
                 (None, None) => None,
             };
@@ -406,7 +449,10 @@ fn set_enabled(path: &PathBuf, id: String, enabled: bool) -> Result<()> {
         e.enabled = enabled;
     }
     lib.save(path)?;
-    println!("entry `{id}` is now {}", if enabled { "enabled" } else { "disabled" });
+    println!(
+        "entry `{id}` is now {}",
+        if enabled { "enabled" } else { "disabled" }
+    );
     render_to_default(&lib, false)
 }
 
@@ -442,7 +488,10 @@ fn cmd_iso(path: &PathBuf, cmd: IsoCmd) -> Result<()> {
             }
             println!("  iso      {}", report.iso_rel);
             if let Some((tree, count)) = &report.extracted_tree {
-                println!("  tree     /{tree} -> archiso/{}/ ({count} files)", report.entry.id);
+                println!(
+                    "  tree     /{tree} -> archiso/{}/ ({count} files)",
+                    report.entry.id
+                );
             }
             if !report.entry.cmdline.is_empty() {
                 println!("  cmdline  {}", report.entry.cmdline);
@@ -455,7 +504,10 @@ fn cmd_iso(path: &PathBuf, cmd: IsoCmd) -> Result<()> {
             }
             Ok(())
         }
-        IsoCmd::Ls { path: iso_path, filter } => {
+        IsoCmd::Ls {
+            path: iso_path,
+            filter,
+        } => {
             let iso = iso::Iso::open(&iso_path)?;
             let mut paths: Vec<&String> = iso.paths().map(|(k, _)| k).collect();
             paths.sort();
@@ -502,7 +554,8 @@ fn cmd_menu(path: &PathBuf, cmd: MenuCmd) -> Result<()> {
                 eprintln!("warning: {w}");
             }
             if check {
-                print!("{text}");
+                use std::io::Write;
+                std::io::stdout().write_all(&ipxe_bytes(&text))?;
                 return Ok(());
             }
             let dest = out.unwrap_or_else(|| lib.root().join("menu.ipxe"));
@@ -515,7 +568,8 @@ fn cmd_menu(path: &PathBuf, cmd: MenuCmd) -> Result<()> {
             Ok(())
         }
         MenuCmd::Show => {
-            print!("{}", menu::render(&lib)?);
+            use std::io::Write;
+            std::io::stdout().write_all(&ipxe_bytes(&menu::render(&lib)?))?;
             Ok(())
         }
     }
@@ -549,7 +603,9 @@ fn config_get(lib: &Library, key: &str) -> Result<String> {
         "root" => lib.server.root.clone(),
         "default" => lib.server.default.clone(),
         "timeout-ms" => lib.server.timeout_ms.to_string(),
-        other => bail!("unknown setting `{other}` (title, note, http-base, root, default, timeout-ms)"),
+        other => {
+            bail!("unknown setting `{other}` (title, note, http-base, root, default, timeout-ms)")
+        }
     })
 }
 
@@ -565,7 +621,9 @@ fn config_set(lib: &mut Library, key: &str, value: &str) -> Result<()> {
                 .parse()
                 .with_context(|| format!("timeout-ms wants a number, got `{value}`"))?
         }
-        other => bail!("unknown setting `{other}` (title, note, http-base, root, default, timeout-ms)"),
+        other => {
+            bail!("unknown setting `{other}` (title, note, http-base, root, default, timeout-ms)")
+        }
     }
     Ok(())
 }

@@ -46,7 +46,13 @@ fn first_existing(iso: &Iso, candidates: &[&str]) -> Option<String> {
 
 /// Look for `dir/initrd*` next to a kernel found at `dir/vmlinuz*`.
 fn initrd_in(dir: &str, iso: &Iso) -> Vec<String> {
-    let wanted = ["initrd.gz", "initrd.img", "initrd", "initramfs.img", "initramfs.gz"];
+    let wanted = [
+        "initrd.gz",
+        "initrd.img",
+        "initrd",
+        "initramfs.img",
+        "initramfs.gz",
+    ];
     for name in wanted {
         let p = format!("{dir}/{name}");
         if iso.find(&p).map(|r| !r.is_dir).unwrap_or(false) {
@@ -57,11 +63,7 @@ fn initrd_in(dir: &str, iso: &Iso) -> Vec<String> {
     // initramfs-linux.img, other distros add a fallback image).
     let mut found: Vec<String> = iso
         .paths()
-        .filter(|(p, r)| {
-            !r.is_dir
-                && parent(p).eq_ignore_ascii_case(dir)
-                && (is_initrd(p))
-        })
+        .filter(|(p, r)| !r.is_dir && parent(p).eq_ignore_ascii_case(dir) && (is_initrd(p)))
         .map(|(p, _)| p.clone())
         .collect();
     found.sort();
@@ -79,7 +81,10 @@ pub fn detect(iso: &Iso) -> Option<Recipe> {
             "/arch/boot/vmlinuz-linux",
         ],
     ) {
-        let dir = kernel.rsplit_once('/').map(|(d, _)| d).unwrap_or("/arch/boot");
+        let dir = kernel
+            .rsplit_once('/')
+            .map(|(d, _)| d)
+            .unwrap_or("/arch/boot");
         let initrd = initrd_in(dir, iso);
         if !initrd.is_empty() {
             return Some(Recipe {
@@ -111,9 +116,12 @@ pub fn detect(iso: &Iso) -> Option<Recipe> {
 
     // Ubuntu live / casper based images.
     if let Some(kernel) = first_existing(iso, &["/casper/vmlinuz"]) {
-        let initrd = first_existing(iso, &["/casper/initrd", "/casper/initrd.lz", "/casper/initrd.gz"])
-            .into_iter()
-            .collect::<Vec<_>>();
+        let initrd = first_existing(
+            iso,
+            &["/casper/initrd", "/casper/initrd.lz", "/casper/initrd.gz"],
+        )
+        .into_iter()
+        .collect::<Vec<_>>();
         if !initrd.is_empty() {
             return Some(Recipe {
                 distro: "ubuntu",

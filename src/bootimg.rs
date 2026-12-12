@@ -7,72 +7,11 @@
 
 use crate::model::{Entry, Kind, Library};
 use anyhow::{bail, Context, Result};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 const PACK_MAGIC: &[u8; 4] = b"POLB";
 const PACK_VERSION: u32 = 4;
-
-/// Entries the graphical menu can hand to iPXE.
-fn bootable(e: &Entry) -> bool {
-    // Exclude the menu entry that points back at this app (recursion).
-    e.id != "graphical" && matches!(e.kind, Kind::Linux | Kind::Windows | Kind::Chain)
-}
-
-fn script_for(lib: &Library, e: &Entry) -> Result<String> {
-    let base = lib.server.http_base.trim_end_matches('/');
-    let mut s = String::new();
-    s.push_str("#!ipxe\n");
-    s.push_str("dhcp || goto failed\n");
-    s.push_str(&format!("set base {base}\n"));
-    match e.kind {
-        Kind::Linux => {
-            let kernel = e
-                .kernel
-                .as_ref()
-                .with_context(|| format!("`{}`: linux entry without kernel", e.id))?;
-            let mut line = format!("kernel ${{base}}/{}", kernel.trim_start_matches('/'));
-            if !e.cmdline.trim().is_empty() {
-                line.push(' ');
-                line.push_str(e.cmdline.trim());
-            }
-            s.push_str(&line);
-            s.push('\n');
-            for i in &e.initrd {
-                s.push_str(&format!("initrd ${{base}}/{}\n", i.trim_start_matches('/')));
-            }
-            s.push_str("boot || goto failed\n");
-        }
-        Kind::Windows => {
-            let w = e
-                .wimboot
-                .as_ref()
-                .with_context(|| format!("`{}`: windows entry without wimboot", e.id))?;
-            s.push_str(&format!("kernel ${{base}}/{}\n", w.trim_start_matches('/')));
-            for f in &e.files {
-                s.push_str(&format!(
-                    "initrd ${{base}}/{} {}\n",
-                    f.src.trim_start_matches('/'),
-                    f.dest
-                ));
-            }
-            s.push_str("boot || goto failed\n");
-        }
-        Kind::Chain => {
-            let url = e
-                .url
-                .as_ref()
-                .with_context(|| format!("`{}`: chain entry without url", e.id))?;
-            s.push_str(&format!("chain --autofree {url} || goto failed\n"));
-        }
-        _ => bail!("`{}` is not a bootable entry for the graphical menu", e.id),
-    }
-    s.push_str(":failed\n");
-    s.push_str("echo boot failed, rebooting in 10 seconds...\n");
-    s.push_str("sleep 10\n");
-    s.push_str("reboot\n");
-    Ok(s)
-}
 
 /// One menu entry for the pack.
 pub enum PackEntry {
@@ -82,10 +21,10 @@ pub enum PackEntry {
         kernel: String,
         initrds: Vec<String>,
     },
-    Windows {
-        label: String,
-        media: String,
-    },
+    /// Legacy pack tag 1: the graphical menu now ships Linux entries only,
+    /// but `polaris-boot` still parses this variant so old packs keep working.
+    #[allow(dead_code)]
+    Windows { label: String, media: String },
 }
 
 /// Serialise the app's payload pack (version 4: Linux + Windows entries).
@@ -100,7 +39,12 @@ pub fn build_pack(title: &str, server: [u8; 4], items: &[PackEntry]) -> Vec<u8> 
     out.extend_from_slice(&(items.len() as u16).to_le_bytes());
     for item in items {
         match item {
-            PackEntry::Linux { label, cmdline, kernel, initrds } => {
+            PackEntry::Linux {
+                label,
+                cmdline,
+                kernel,
+                initrds,
+            } => {
                 out.push(0);
                 let l = label.as_bytes();
                 out.extend_from_slice(&(l.len() as u16).to_le_bytes());
@@ -149,7 +93,9 @@ fn server_ip(base: &str) -> Result<[u8; 4]> {
         if n >= 4 {
             break;
         }
-        ip[n] = part.parse().with_context(|| format!("`{host}` is not an IPv4 address"))?;
+        ip[n] = part
+            .parse()
+            .with_context(|| format!("`{host}` is not an IPv4 address"))?;
         n += 1;
     }
     if n != 4 {
@@ -227,7 +173,11 @@ pub fn install(lib: &mut Library) -> Result<Report> {
     // the kernels into that tree so no dnsmasq change is needed (same inode,
     // zero extra space).
     if let Some(tftp) = root.parent().map(|p| p.join("tftp")) {
-        for e in lib.entries.iter().filter(|e| e.enabled && e.kind == Kind::Linux) {
+        for e in lib
+            .entries
+            .iter()
+            .filter(|e| e.enabled && e.kind == Kind::Linux)
+        {
             for rel in e.kernel.iter().chain(e.initrd.iter()) {
                 let src = root.join(rel.trim_start_matches('/'));
                 let dst = tftp.join(rel.trim_start_matches('/'));
@@ -253,21 +203,18 @@ pub fn install(lib: &mut Library) -> Result<Report> {
     }
     std::fs::write(boot_src.join("assets").join("pack.bin"), &pack)?;
 
-    run(Command::new("cargo")
-        .current_dir(&boot_src)
-        .args([
-            "build",
-            "--release",
-            "--target",
-            "x86_64-unknown-uefi",
-            "--bin",
-            "polaris-boot",
-        ]))?;
+    run(Command::new("cargo").current_dir(&boot_src).args([
+        "build",
+        "--release",
+        "--target",
+        "x86_64-unknown-uefi",
+        "--bin",
+        "polaris-boot",
+    ]))?;
 
     let built_efi = boot_src.join("target/x86_64-unknown-uefi/release/polaris-boot.efi");
     let dest = out_dir.join("polaris-boot.efi");
-    std::fs::copy(&built_efi, &dest)
-        .with_context(|| format!("copy {}", built_efi.display()))?;
+    std::fs::copy(&built_efi, &dest).with_context(|| format!("copy {}", built_efi.display()))?;
 
     // Make the iPXE menu point at it.
     let entry = Entry {
@@ -295,14 +242,9 @@ pub fn install(lib: &mut Library) -> Result<Report> {
         lib.group_order.insert(0, "Menu".into());
     }
 
-    Ok(Report { efi: dest, entries: items.len(), built: 0 })
-}
-
-/// Path helper for callers that want the built app without rebuilding.
-pub fn efi_path(lib: &Library) -> PathBuf {
-    lib.root().join("boot/polaris-boot.efi")
-}
-
-pub fn exists(lib: &Library) -> bool {
-    Path::new(&efi_path(lib)).is_file()
+    Ok(Report {
+        efi: dest,
+        entries: items.len(),
+        built: 0,
+    })
 }

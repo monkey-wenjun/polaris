@@ -164,11 +164,7 @@ impl Default for Library {
     fn default() -> Self {
         Library {
             server: Server::default(),
-            group_order: vec![
-                "Linux".into(),
-                "Windows".into(),
-                "Utilities".into(),
-            ],
+            group_order: vec!["Linux".into(), "Windows".into(), "Utilities".into()],
             entries: Vec::new(),
         }
     }

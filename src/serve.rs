@@ -2,8 +2,20 @@
 
 use anyhow::{Context, Result};
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use tiny_http::{Header, Method, Response, Server, StatusCode};
+
+/// tiny_http defaults to chunked transfer above 32 KiB, and iPXE's HTTP client
+/// is happiest with a plain Content-Length. Always answer with identity.
+fn respond<R: std::io::Read>(
+    status: StatusCode,
+    headers: Vec<Header>,
+    body: R,
+    len: usize,
+) -> Response<R> {
+    Response::new(status, headers, body, Some(len), None).with_chunked_threshold(usize::MAX)
+}
 
 fn content_type(path: &Path) -> &'static str {
     match path
@@ -74,6 +86,37 @@ fn resolve(root: &Path, url_path: &str) -> Option<PathBuf> {
     Some(full)
 }
 
+/// Parse a single `Range: bytes=...` spec into an inclusive byte range.
+fn parse_range(value: &str, len: u64) -> Option<(u64, u64)> {
+    if len == 0 {
+        return None;
+    }
+    let spec = value.trim().strip_prefix("bytes=")?;
+    // Only the first range of a multi-range request is honoured; bootloaders
+    // and ISO downloaders ask for one range at a time.
+    let spec = spec.split(',').next()?.trim();
+    let (start_s, end_s) = spec.split_once('-')?;
+    if start_s.is_empty() {
+        // Suffix range: last N bytes.
+        let n: u64 = end_s.trim().parse().ok()?;
+        if n == 0 {
+            return None;
+        }
+        Some((len.saturating_sub(n), len - 1))
+    } else {
+        let start: u64 = start_s.trim().parse().ok()?;
+        let end: u64 = if end_s.trim().is_empty() {
+            len - 1
+        } else {
+            end_s.trim().parse().ok()?
+        };
+        if start > end || start >= len {
+            return None;
+        }
+        Some((start, end.min(len - 1)))
+    }
+}
+
 pub fn serve(root: &Path, bind: &str) -> Result<()> {
     let root = root
         .canonicalize()
@@ -95,7 +138,7 @@ pub fn serve(root: &Path, bind: &str) -> Result<()> {
             continue;
         };
 
-        let file = match File::open(&file_path) {
+        let mut file = match File::open(&file_path) {
             Ok(f) => f,
             Err(_) => {
                 let _ = request.respond(Response::empty(StatusCode(404)));
@@ -104,31 +147,64 @@ pub fn serve(root: &Path, bind: &str) -> Result<()> {
         };
         let len = file.metadata().map(|m| m.len()).unwrap_or(0);
         let ctype = content_type(&file_path);
-        let headers = vec![
-            Header::from_bytes("Content-Type", ctype).unwrap(),
-            Header::from_bytes("Content-Length", len.to_string()).unwrap(),
-        ];
 
-        if request.method() == &Method::Head {
-            // Announce the real size (GRUB probes kernels with HEAD) but send
-            // no body; the client closes the connection after the headers.
-            let _ = request.respond(Response::new(
-                StatusCode(200),
+        // Range support matters for ISO fetches: casper and most installers
+        // resume a partial download instead of starting over.
+        let range = request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("Range"))
+            .and_then(|h| parse_range(h.value.as_str(), len));
+
+        if let Some((start, end)) = range {
+            let count = end - start + 1;
+            if file.seek(SeekFrom::Start(start)).is_err() {
+                let _ = request.respond(Response::empty(StatusCode(500)));
+                continue;
+            }
+            let headers = vec![
+                Header::from_bytes("Content-Type", ctype).unwrap(),
+                Header::from_bytes("Content-Length", count.to_string()).unwrap(),
+                Header::from_bytes("Content-Range", format!("bytes {start}-{end}/{len}")).unwrap(),
+                Header::from_bytes("Accept-Ranges", "bytes").unwrap(),
+            ];
+            if request.method() == &Method::Head {
+                let _ = request.respond(respond(
+                    StatusCode(206),
+                    headers,
+                    std::io::empty(),
+                    count as usize,
+                ));
+                continue;
+            }
+            let _ = request.respond(respond(
+                StatusCode(206),
                 headers,
-                std::io::empty(),
-                Some(len as usize),
-                None,
+                file.take(count),
+                count as usize,
             ));
             continue;
         }
 
-        let _ = request.respond(Response::new(
-            StatusCode(200),
-            headers,
-            file,
-            Some(len as usize),
-            None,
-        ));
+        let headers = vec![
+            Header::from_bytes("Content-Type", ctype).unwrap(),
+            Header::from_bytes("Content-Length", len.to_string()).unwrap(),
+            Header::from_bytes("Accept-Ranges", "bytes").unwrap(),
+        ];
+
+        if request.method() == &Method::Head {
+            // Announce the real size (bootloaders probe kernels with HEAD) but
+            // send no body; the client closes after the headers.
+            let _ = request.respond(respond(
+                StatusCode(200),
+                headers,
+                std::io::empty(),
+                len as usize,
+            ));
+            continue;
+        }
+
+        let _ = request.respond(respond(StatusCode(200), headers, file, len as usize));
     }
     Ok(())
 }

@@ -109,9 +109,7 @@ pub fn add_iso(lib: &mut Library, iso_path: &Path, opts: AddOptions) -> Result<A
     }
     std::fs::create_dir_all(&netboot_dir)?;
 
-    let kernel_name = clean_file_name(
-        recipe.kernel.rsplit('/').next().unwrap_or("vmlinuz"),
-    );
+    let kernel_name = clean_file_name(recipe.kernel.rsplit('/').next().unwrap_or("vmlinuz"));
     let kernel_dst = netboot_dir.join(&kernel_name);
     iso.copy_to(&recipe.kernel, &kernel_dst)
         .with_context(|| format!("extract {}", recipe.kernel))?;
@@ -151,9 +149,7 @@ pub fn add_iso(lib: &mut Library, iso_path: &Path, opts: AddOptions) -> Result<A
             .replace("{id}", &id)
     });
 
-    let label = opts
-        .label
-        .unwrap_or_else(|| recipe.label(iso.volume_id()));
+    let label = opts.label.unwrap_or_else(|| recipe.label(iso.volume_id()));
     let entry = Entry {
         id: id.clone(),
         label,

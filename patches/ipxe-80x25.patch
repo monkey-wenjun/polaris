@@ -1,0 +1,51 @@
+From: Polaris <polaris@awen.me>
+Subject: [PATCH] efi_console: prefer an 80-column text mode
+
+Firmware hands iPXE a very wide GOP text mode (160x50 on most machines these
+days). The iPXE menu then renders in a corner with tiny glyphs, and the
+selection bar does not span the screen.
+
+Pick 80x25 when the firmware offers it: glyphs come out twice as large, the
+menu fills the width, and the firmware centres the 80-column text area, which
+is what makes the boot menu look deliberate instead of left-aligned.
+
+Build it with:
+
+    git clone https://github.com/ipxe/ipxe
+    cd ipxe && patch -p1 < patches/ipxe-80x25.patch
+    cd src && make -j$(nproc) bin-x86_64-efi/snponly.efi bin/undionly.kpxe
+
+---
+ interface/efi/efi_console.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/src/interface/efi/efi_console.c b/src/interface/efi/efi_console.c
+--- a/src/interface/efi/efi_console.c
++++ b/src/interface/efi/efi_console.c
+@@ -428,6 +428,26 @@ static void efi_console_init ( void ) {
+ 		}
+ 	}
+ 
++	/* Polaris: prefer an 80-column text mode. Firmware defaults to very
++	 * wide GOP text modes (e.g. 160x50), which renders the boot menu in a
++	 * corner with tiny glyphs. 80x25 gives readable text and a menu that
++	 * fills the width. */
++	if ( efi_systab->ConOut ) {
++		EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *co = efi_systab->ConOut;
++		UINTN cols, rows, i, max_mode;
++		if ( co->Mode ) {
++			max_mode = ( UINTN ) co->Mode->MaxMode;
++			for ( i = 0 ; i < max_mode ; i++ ) {
++				if ( ( co->QueryMode ( co, i, &cols, &rows ) ) != 0 )
++					continue;
++				if ( ( cols == 80 ) && ( rows == 25 ) ) {
++					co->SetMode ( co, i );
++					break;
++				}
++			}
++		}
++	}
++
+ 	/* Attempt to open the Simple Text Input Ex protocol on the
+ 	 * console input handle.  This is provably unsafe, but is
+ 	 * apparently the expected behaviour for all UEFI
