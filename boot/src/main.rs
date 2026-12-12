@@ -17,6 +17,7 @@ use uefi::boot::{self, LoadImageSource};
 use uefi::prelude::*;
 
 mod bootx86;
+mod fat16;
 mod vfs;
 mod linux;
 mod net;
@@ -291,37 +292,38 @@ fn draw(
 
 
 /// Boot Windows PE from the install media: fetch the loader, BCD, boot.sdi and
-/// boot.wim, expose them as a virtual filesystem and start bootmgfw from it.
+/// boot.wim, build a FAT16 image with them, expose it as a block device and
+/// start bootmgfw from it.
 fn boot_windows(server: [u8; 4], media: &str, image: Handle) -> Result<(), String> {
-    let mut vfs = vfs::Vfs::new();
     let _ = uefi::println!("win: media={media}");
 
     let loader = net::tftp_get(server, &alloc::format!("{media}efi/boot/bootx64.efi"))?;
     let _ = uefi::println!("win: bootmgfw {} bytes", loader.len());
-    vfs.add("\\EFI\\BOOT\\BOOTX64.EFI", loader.clone());
-
     let bcd = net::tftp_get(server, &alloc::format!("{media}efi/microsoft/boot/bcd"))?;
     let _ = uefi::println!("win: bcd {} bytes", bcd.len());
-    vfs.add("\\EFI\\Microsoft\\Boot\\BCD", bcd.clone());
-    vfs.add("\\boot\\bcd", bcd);
-
     let sdi = net::tftp_get(server, &alloc::format!("{media}boot/boot.sdi"))?;
     let _ = uefi::println!("win: boot.sdi {} bytes", sdi.len());
-    vfs.add("\\boot\\boot.sdi", sdi);
-
     let wim = net::tftp_get(server, &alloc::format!("{media}sources/boot.wim"))?;
     let _ = uefi::println!("win: boot.wim {} bytes", wim.len());
-    vfs.add("\\sources\\boot.wim", wim);
 
-    vfs.seal();
-    let _ = uefi::println!("win: installing vfs");
-    let handle =
-        vfs::install(alloc::boxed::Box::new(vfs)).map_err(|e| alloc::format!("vfs: {e:?}"))?;
+    let files = alloc::vec![
+        (alloc::string::String::from("\\EFI\\BOOT\\BOOTX64.EFI"), loader.clone()),
+        (alloc::string::String::from("\\EFI\\Microsoft\\Boot\\BCD"), bcd.clone()),
+        (alloc::string::String::from("\\boot\\bcd"), bcd),
+        (alloc::string::String::from("\\boot\\boot.sdi"), sdi),
+        (alloc::string::String::from("\\sources\\boot.wim"), wim),
+    ];
+    let _ = uefi::println!("win: building fat16 image");
+    let img = fat16::Fat16::build(&files, 0x504f_4c31).ok_or("fat16: image too large")?;
+    let volume_id = img.volume_id;
+    let total = img.total_sectors;
+    let _ = uefi::println!("win: image has {total} sectors");
 
-    let _ = uefi::println!("win: loading bootmgfw");
-    let child = vfs::load_from(handle, &loader, "\\EFI\\BOOT\\BOOTX64.EFI", image)
+    let disk = fat16::install(img).map_err(|e| alloc::format!("block io: {e:?}"))?;
+    let _ = uefi::println!("win: block device ready");
+
+    let child = fat16::load_from(disk, &loader, "\\EFI\\BOOT\\BOOTX64.EFI", image, volume_id, total)
         .map_err(|e| alloc::format!("load bootmgfw: {e:?}"))?;
-
     let _ = uefi::println!("win: starting bootmgfw");
     uefi::boot::start_image(child).map_err(|e| alloc::format!("start bootmgfw: {e:?}"))
 }

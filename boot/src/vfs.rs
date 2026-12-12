@@ -481,6 +481,26 @@ unsafe impl uefi::Identify for LoadedImageWrap {
 }
 impl uefi::proto::Protocol for LoadedImageWrap {}
 
+/// Point a freshly loaded image at a device and file path.
+pub unsafe fn patch_loaded_image(
+    child: Handle,
+    device: Handle,
+    file_path: *mut c_void,
+    parent: Handle,
+) -> bool {
+    unsafe {
+        match boot::open_protocol_exclusive::<LoadedImageWrap>(child) {
+            Ok(mut li) => {
+                li.0.device_handle = device;
+                li.0.file_path = file_path;
+                li.0.parent_handle = parent;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 /// Load `image` and point its LoadedImage at our virtual device, so the child
 /// can open BCD / boot.sdi / boot.wim through SimpleFileSystem.
 pub fn load_from(
