@@ -119,7 +119,7 @@ pub fn detect(iso: &Iso) -> Option<Recipe> {
                 distro: "ubuntu",
                 kernel,
                 initrd,
-                cmdline: "boot=casper iso-url={base}/{iso} ---",
+                cmdline: "ip=dhcp url={base}/{iso}",
                 extract_tree: None,
             });
         }

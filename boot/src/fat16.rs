@@ -425,6 +425,7 @@ struct BlockIo {
 
 static mut DISK_IMAGE: *const Fat16 = core::ptr::null();
 static mut DISK_MEDIA_ID: u32 = 0;
+static mut READ_COUNT: u64 = 0;
 unsafe extern "efiapi" fn bio_reset(_this: *mut BlockIo, _extended: u8) -> Status {
     Status::SUCCESS
 }
@@ -446,6 +447,13 @@ unsafe extern "efiapi" fn bio_read(
     let blocks = (size / media.block_size as usize) as u64;
     if lba + blocks > media.last_block + 1 {
         return Status::INVALID_PARAMETER;
+    }
+    unsafe {
+        let c = READ_COUNT;
+        READ_COUNT = c + 1;
+        if c < 60 || c % 20000 == 0 {
+            let _ = uefi::println!("blk[{c}]: lba={lba} size={size} media_id={media_id:#x}");
+        }
     }
     let img = unsafe { DISK_IMAGE };
     if img.is_null() {

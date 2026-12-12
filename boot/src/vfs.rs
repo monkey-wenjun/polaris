@@ -417,6 +417,21 @@ unsafe extern "efiapi" fn do_flush(_this: *mut FileProtocol) -> Status {
     Status::SUCCESS
 }
 
+/// Install SimpleFileSystem on an existing (block) device handle.
+pub fn install_on(handle: Handle, vfs: Box<Vfs>) -> uefi::Result<()> {
+    let vfs = Box::leak(vfs) as *mut Vfs;
+    unsafe { VFS_PTR = vfs };
+    let fs = Box::new(SimpleFileSystem {
+        revision: 0x0001_0000,
+        open_volume,
+    });
+    let fs_ptr = Box::into_raw(fs);
+    unsafe {
+        boot::install_protocol_interface(Some(handle), &SIMPLE_FS_GUID, fs_ptr as *const c_void)
+    }?;
+    Ok(())
+}
+
 /// Publish `vfs` as a device with SimpleFileSystem and return the device handle.
 pub fn install(vfs: Box<Vfs>) -> uefi::Result<Handle> {
     let vfs = Box::leak(vfs) as *mut Vfs;

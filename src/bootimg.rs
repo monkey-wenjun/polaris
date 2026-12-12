@@ -227,6 +227,26 @@ pub fn install(lib: &mut Library) -> Result<Report> {
     }
 
     let server = server_ip(&lib.server.http_base)?;
+    // The firmware TFTP server only serves files under its own root. Hard-link
+    // the kernels into that tree so no dnsmasq change is needed (same inode,
+    // zero extra space).
+    if let Some(tftp) = root.parent().map(|p| p.join("tftp")) {
+        for e in lib.entries.iter().filter(|e| e.enabled && e.kind == Kind::Linux) {
+            for rel in e.kernel.iter().chain(e.initrd.iter()) {
+                let src = root.join(rel.trim_start_matches('/'));
+                let dst = tftp.join(rel.trim_start_matches('/'));
+                if let Some(parent) = dst.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if src.is_file() && !dst.exists() {
+                    if std::fs::hard_link(&src, &dst).is_err() {
+                        let _ = std::fs::copy(&src, &dst);
+                    }
+                }
+            }
+        }
+    }
+
     let pack = build_pack(&lib.server.title, server, &items);
     let boot_src = boot_src_dir();
     if !boot_src.join("Cargo.toml").is_file() {

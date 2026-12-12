@@ -322,6 +322,17 @@ fn boot_windows(server: [u8; 4], media: &str, image: Handle) -> Result<(), Strin
     let disk = fat16::install(img).map_err(|e| alloc::format!("block io: {e:?}"))?;
     let _ = uefi::println!("win: block device ready");
 
+    // Windows may open SimpleFileSystem on the same device before falling back
+    // to its own FAT driver; expose the same tree both ways.
+    let mut sfs = vfs::Vfs::new();
+    for (path, data) in &files {
+        sfs.add(path, data.clone());
+    }
+    sfs.seal();
+    vfs::install_on(disk, alloc::boxed::Box::new(sfs))
+        .map_err(|e| alloc::format!("simple fs: {e:?}"))?;
+    let _ = uefi::println!("win: simple fs ready");
+
     let child = fat16::load_from(disk, &loader, "\\EFI\\BOOT\\BOOTX64.EFI", image, volume_id, total)
         .map_err(|e| alloc::format!("load bootmgfw: {e:?}"))?;
     let _ = uefi::println!("win: starting bootmgfw");
