@@ -24,14 +24,14 @@ mod net;
 use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
 use uefi::proto::console::text::Key;
 
-const FONT: &[u8] = include_bytes!("../assets/font12x24.bin");
+const FONT: &[u8] = include_bytes!("../assets/font14x28b.bin");
 const BG_RGB: &[u8] = include_bytes!("../assets/bg-1024x576.rgb");
 const PACK: &[u8] = include_bytes!("../assets/pack.bin");
 
 const BG_W: usize = 1024;
 const BG_H: usize = 576;
-const GW: usize = 12;
-const GH: usize = 24;
+const GW: usize = 14;
+const GH: usize = 28;
 
 const AMBER: (u8, u8, u8) = (0xf0, 0xb4, 0x29);
 const TEXT: (u8, u8, u8) = (0xd5, 0xdc, 0xe6);
@@ -171,6 +171,34 @@ impl Screen {
         }
     }
 
+    /// Blend a colour over the framebuffer with 8-bit alpha.
+    #[inline]
+    fn blend(&mut self, x: usize, y: usize, c: (u8, u8, u8), a: u8) {
+        if a == 0 || x >= self.w || y >= self.h {
+            return;
+        }
+        if a == 255 {
+            self.px(x, y, c);
+            return;
+        }
+        let off = (y * self.stride + x) * self.bpp;
+        if off + self.bpp > self.len {
+            return;
+        }
+        let (r0, g0, b0) = unsafe {
+            let p = self.buf.add(off);
+            if self.bgr {
+                (p.add(2).read_volatile(), p.add(1).read_volatile(), p.read_volatile())
+            } else {
+                (p.read_volatile(), p.add(1).read_volatile(), p.add(2).read_volatile())
+            }
+        };
+        let mix = |dst: u8, src: u8| -> u8 {
+            ((dst as u32 * (255 - a as u32) + src as u32 * a as u32) / 255) as u8
+        };
+        self.px(x, y, (mix(r0, c.0), mix(g0, c.1), mix(b0, c.2)));
+    }
+
     fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, c: (u8, u8, u8)) {
         for yy in y..(y + h).min(self.h) {
             for xx in x..(x + w).min(self.w) {
@@ -191,15 +219,17 @@ impl Screen {
         if !(32..128).contains(&code) {
             return;
         }
-        let base = (code as usize - 32) * GH * 2;
+        let base = (code as usize - 32) * GH * GW;
         for row in 0..GH {
-            let bits = u16::from_le_bytes([FONT[base + row * 2], FONT[base + row * 2 + 1]]);
-            if bits == 0 {
-                continue;
-            }
             for col in 0..GW {
-                if bits & (1 << (GW - 1 - col)) != 0 {
-                    self.rect(x + col * scale, y + row * scale, scale, scale, c);
+                let a = FONT[base + row * GW + col];
+                if a == 0 {
+                    continue;
+                }
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        self.blend(x + col * scale + dx, y + row * scale + dy, c, a);
+                    }
                 }
             }
         }

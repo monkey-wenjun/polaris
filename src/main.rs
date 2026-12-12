@@ -1,7 +1,5 @@
 mod bootimg;
 mod doctor;
-mod ipxe;
-mod grub;
 mod import;
 mod iso;
 mod menu;
@@ -50,11 +48,6 @@ enum Cmd {
     Menu {
         #[command(subcommand)]
         cmd: MenuCmd,
-    },
-    /// Build the graphical (GRUB) menu that iPXE chains into.
-    Grub {
-        #[command(subcommand)]
-        cmd: GrubCmd,
     },
     /// Build the self-contained graphical EFI menu (no GRUB).
     Boot {
@@ -198,17 +191,6 @@ enum MenuCmd {
 }
 
 #[derive(Subcommand)]
-enum GrubCmd {
-    /// Build grubx64.efi + theme into <root>/grub and add the iPXE entry.
-    Install,
-    /// Regenerate <root>/grub/grub.cfg only (no EFI rebuild).
-    Render {
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
-}
-
-#[derive(Subcommand)]
 enum BootCmd {
     /// Build per-entry iPXE stubs and pack them into polaris-boot.efi.
     Install,
@@ -237,7 +219,6 @@ fn run() -> Result<()> {
         Cmd::Entry { cmd } => cmd_entry(&path, cmd),
         Cmd::Iso { cmd } => cmd_iso(&path, cmd),
         Cmd::Menu { cmd } => cmd_menu(&path, cmd),
-        Cmd::Grub { cmd } => cmd_grub(&path, cmd),
         Cmd::Boot { cmd } => cmd_boot(&path, cmd),
         Cmd::Serve { bind } => {
             let lib = load(&path)?;
@@ -507,37 +488,6 @@ fn cmd_boot(path: &PathBuf, cmd: BootCmd) -> Result<()> {
             Ok(())
         }
     }
-}
-
-fn cmd_grub(path: &PathBuf, cmd: GrubCmd) -> Result<()> {
-    match cmd {
-        GrubCmd::Install => {
-            let mut lib = load(path)?;
-            let report = grub::install(&mut lib)?;
-            lib.save(path)?;
-            println!("wrote {} ({})", report.efi.display(), human(report.efi.metadata()?.len()));
-            println!("wrote {}", report.cfg.display());
-            render_to_default(&lib, false)?;
-            Ok(())
-        }
-        GrubCmd::Render { out } => {
-            let lib = load(path)?;
-            let dest = grub::render_to(&lib, out)?;
-            println!("wrote {}", dest.display());
-            Ok(())
-        }
-    }
-}
-
-fn human(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
-    let mut v = bytes as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i < UNITS.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    format!("{v:.1} {}", UNITS[i])
 }
 
 fn cmd_menu(path: &PathBuf, cmd: MenuCmd) -> Result<()> {

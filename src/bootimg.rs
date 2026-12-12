@@ -5,7 +5,6 @@
 //! the `polaris-boot` UEFI app embeds at build time, so the finished .efi needs
 //! no filesystem and no network of its own.
 
-use crate::ipxe;
 use crate::model::{Entry, Kind, Library};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -213,12 +212,9 @@ pub fn install(lib: &mut Library) -> Result<Report> {
                     initrds: e.initrd.clone(),
                 });
             }
-            Kind::Windows => {
-                items.push(PackEntry::Windows {
-                    label: e.label.clone(),
-                    media: format!("media/{}/", e.id),
-                });
-            }
+            // Windows stays in the iPXE/wimboot menu: Windows' bootmgr needs
+            // wimboot's patching, which this loader does not implement.
+            Kind::Windows => {}
             _ => {}
         }
     }
