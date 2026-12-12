@@ -298,11 +298,11 @@ fn boot_windows(server: [u8; 4], media: &str, image: Handle) -> Result<(), Strin
 
     let loader = net::tftp_get(server, &alloc::format!("{media}efi/boot/bootx64.efi"))?;
     let _ = uefi::println!("win: bootmgfw {} bytes", loader.len());
-    vfs.add("\\EFI\\BOOT\\BOOTX64.EFI", loader);
+    vfs.add("\\EFI\\BOOT\\BOOTX64.EFI", loader.clone());
 
     let bcd = net::tftp_get(server, &alloc::format!("{media}efi/microsoft/boot/bcd"))?;
-    vfs.add("\\EFI\\Microsoft\\Boot\\BCD", bcd.clone());
     let _ = uefi::println!("win: bcd {} bytes", bcd.len());
+    vfs.add("\\EFI\\Microsoft\\Boot\\BCD", bcd.clone());
     vfs.add("\\boot\\bcd", bcd);
 
     let sdi = net::tftp_get(server, &alloc::format!("{media}boot/boot.sdi"))?;
@@ -315,11 +315,14 @@ fn boot_windows(server: [u8; 4], media: &str, image: Handle) -> Result<(), Strin
 
     vfs.seal();
     let _ = uefi::println!("win: installing vfs");
-    let handle = vfs::install(alloc::boxed::Box::new(vfs)).map_err(|e| alloc::format!("vfs: {e:?}"))?;
-    let _ = uefi::println!("win: loading bootmgfw from vfs");
-    let _ = handle;
-    let child = vfs::load_from(handle, "\\EFI\\BOOT\\BOOTX64.EFI", image)
+    let handle =
+        vfs::install(alloc::boxed::Box::new(vfs)).map_err(|e| alloc::format!("vfs: {e:?}"))?;
+
+    let _ = uefi::println!("win: loading bootmgfw");
+    let child = vfs::load_from(handle, &loader, "\\EFI\\BOOT\\BOOTX64.EFI", image)
         .map_err(|e| alloc::format!("load bootmgfw: {e:?}"))?;
+
+    let _ = uefi::println!("win: starting bootmgfw");
     uefi::boot::start_image(child).map_err(|e| alloc::format!("start bootmgfw: {e:?}"))
 }
 

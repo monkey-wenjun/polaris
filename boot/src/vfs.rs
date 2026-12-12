@@ -235,6 +235,7 @@ unsafe extern "efiapi" fn do_open(
         return Status::INVALID_PARAMETER;
     };
     let full = join(&st.path, &rel);
+    let _ = uefi::println!("vfs: open base={} rel={} -> {}", st.path, rel, full);
     let vfs = unsafe { &*VFS_PTR };
     match vfs.find(&full) {
         Some(e) => {
@@ -455,31 +456,87 @@ pub fn install(vfs: Box<Vfs>) -> uefi::Result<Handle> {
     Ok(handle)
 }
 
-/// LoadImage `\path` from our virtual device.
-pub fn load_from(_vfs_handle: Handle, path: &str, parent: Handle) -> uefi::Result<Handle> {
-    let mut path16: Vec<u16> = path.encode_utf16().collect();
+#[repr(C)]
+struct LoadedImageProto {
+    revision: u32,
+    parent_handle: Handle,
+    system_table: *mut c_void,
+    device_handle: Handle,
+    file_path: *mut c_void,
+    reserved: *mut c_void,
+    load_options_size: u32,
+    load_options: *mut c_void,
+    image_base: *mut c_void,
+    image_size: u64,
+    image_code_type: u32,
+    image_data_type: u32,
+    unload: *mut c_void,
+}
+
+#[repr(transparent)]
+struct LoadedImageWrap(LoadedImageProto);
+
+unsafe impl uefi::Identify for LoadedImageWrap {
+    const GUID: Guid = guid!("5b1b31a1-9562-11d2-8e3f-00a0c969723b");
+}
+impl uefi::proto::Protocol for LoadedImageWrap {}
+
+/// Load `image` and point its LoadedImage at our virtual device, so the child
+/// can open BCD / boot.sdi / boot.wim through SimpleFileSystem.
+pub fn load_from(
+    vfs_handle: Handle,
+    image: &[u8],
+    guest_path: &str,
+    parent: Handle,
+) -> uefi::Result<Handle> {
+    let mut path16: Vec<u16> = guest_path.encode_utf16().collect();
     path16.push(0);
-    let cstr =
-        uefi::CStr16::from_u16_with_nul(&path16).map_err(|_| Status::INVALID_PARAMETER)?;
+    let cstr = uefi::CStr16::from_u16_with_nul(&path16).map_err(|_| Status::INVALID_PARAMETER)?;
 
     let mut buf: Vec<u8> = Vec::new();
-    let mut builder = uefi::proto::device_path::build::DevicePathBuilder::with_vec(&mut buf);
-    let dp = builder
-        .push(&uefi::proto::device_path::build::hardware::Vendor {
-            vendor_guid: VFS_DEVICE_GUID,
-            vendor_defined_data: &[],
-        })
-        .map_err(|_| Status::INVALID_PARAMETER)?
-        .push(&uefi::proto::device_path::build::media::FilePath { path_name: cstr })
-        .map_err(|_| Status::INVALID_PARAMETER)?
-        .finalize()
-        .map_err(|_| Status::INVALID_PARAMETER)?;
+    let dp_ptr = {
+        let mut builder = uefi::proto::device_path::build::DevicePathBuilder::with_vec(&mut buf);
+        let dp = builder
+            .push(&uefi::proto::device_path::build::hardware::Vendor {
+                vendor_guid: VFS_DEVICE_GUID,
+                vendor_defined_data: &[],
+            })
+            .map_err(|_| Status::INVALID_PARAMETER)?
+            .push(&uefi::proto::device_path::build::media::FilePath { path_name: cstr })
+            .map_err(|_| Status::INVALID_PARAMETER)?
+            .finalize()
+            .map_err(|_| Status::INVALID_PARAMETER)?;
+        // The firmware keeps this pointer for the child's lifetime.
+        dp as *const _ as *mut c_void
+    };
+    let _ = Box::leak(buf.into_boxed_slice());
 
-    boot::load_image(
+    let child = boot::load_image(
         parent,
-        boot::LoadImageSource::FromDevicePath {
-            device_path: dp,
-            boot_policy: BootPolicy::ExactMatch,
+        boot::LoadImageSource::FromBuffer {
+            buffer: image,
+            file_path: None,
         },
-    )
+    )?;
+
+    // Point the child's LoadedImage at the virtual device.
+    unsafe {
+        match boot::open_protocol_exclusive::<LoadedImageWrap>(child) {
+            Ok(mut li) => {
+                li.0.device_handle = vfs_handle;
+                li.0.file_path = dp_ptr;
+                li.0.parent_handle = parent;
+                let _ = uefi::println!(
+                    "vfs: patched loaded image (dev={:?} vfs={:?})",
+                    li.0.device_handle,
+                    vfs_handle
+                );
+            }
+            Err(e) => {
+                let _ = uefi::println!("vfs: cannot open LoadedImage: {e:?}");
+            }
+        }
+    }
+
+    Ok(child)
 }
