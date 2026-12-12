@@ -1,5 +1,9 @@
 # Polaris
 
+[![ci](https://github.com/monkey-wenjun/polaris/actions/workflows/ci.yml/badge.svg)](https://github.com/monkey-wenjun/polaris/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/monkey-wenjun/polaris)](https://github.com/monkey-wenjun/polaris/releases)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Self-hosted network boot server. One Rust binary, one TOML file, one ISO
 library — and a boot menu that looks deliberate instead of the usual blue
 GRUB box.
@@ -217,6 +221,8 @@ install.sh          one-shot server setup
 * Windows setup needs the media extracted and shared over SMB — wimboot boots
   the PE, which then reads the install media from a share.
 * `polaris-boot.efi` is Linux-only by design (see above).
+* No container image on purpose: DHCP and TFTP need the host's broadcast
+  domain. Run Polaris on the machine that owns the LAN, not behind a bridge.
 
 ## License
 
